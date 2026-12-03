@@ -204,6 +204,7 @@ function PasosManuales() {
         <code>texto</code> = la variable <b>Entrada del atajo</b> (Shortcut Input).
         <span style={{ display: 'block', marginTop: 6, color: 'var(--ahorro)' }}>
           No la escribas: en el campo vacío tócala en la barra sobre el teclado (o en Select Variable). Debe quedar como una burbuja de color.
+          Si la notificación dice que llegó el número del banco y no el SMS, toca la burbuja y elige <b>Contenido</b>.
         </span>
       </li>
       <li>

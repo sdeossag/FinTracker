@@ -290,3 +290,41 @@ class IATests(TestCase):
     def test_sin_clave_queda_por_revisar(self):
         msg = self.procesar()
         self.assertEqual((msg.estado, msg.metodo), ('pendiente', 'ninguno'))
+
+
+class AtajoMalConfiguradoTests(TestCase):
+    """El atajo manda otra variable (el remitente, 'Mensaje'…) en lugar del texto del SMS."""
+
+    def setUp(self):
+        self.ana = User.objects.create_user('ana', password='clave-segura')
+        Cuenta.objects.create(usuario=self.ana, nombre='Visa', tipo='credito', dia_corte=15, dia_pago=30,
+                              terminaciones='7992')
+        api = APIClient()
+        api.force_authenticate(self.ana)
+        self.token = api.post('/api/ingesta/token/').data['token']
+        self.atajo = APIClient()
+
+    def enviar(self, texto):
+        return self.atajo.post('/api/ingesta/sms/', {'remitente': '85784', 'texto': texto}, format='json',
+                               HTTP_X_TOKEN_INGESTA=self.token)
+
+    def test_si_llega_el_numero_no_se_guarda_y_dice_que_llego(self):
+        for malo in ('85784', 'Mensaje', 'Entrada del atajo'):
+            r = self.enviar(malo)
+            self.assertEqual(r.status_code, 400, malo)
+            self.assertIn(f'«{malo}»', r.data['mensaje'])
+        self.assertFalse(MensajeBanco.objects.exists())
+        # Arreglado el atajo, el SMS real entra normal
+        r = self.enviar('BAncolombia: Compraste COP19.800 en CREPES Y WAFFLES VIV con tu T.Cred *7992')
+        self.assertEqual(r.data['estado'], 'registrado')
+
+    def test_releer_un_ignorado(self):
+        msg = MensajeBanco.objects.create(
+            usuario=self.ana, remitente='85784', huella='x', estado='descartado', motivo='No parece un movimiento.',
+            texto='BAncolombia: Compraste COP19.800 en CREPES Y WAFFLES VIV con tu T.Cred *7992',
+        )
+        api = APIClient()
+        api.force_authenticate(self.ana)
+        r = api.post(f'/api/mensajes/{msg.id}/releer/')
+        self.assertEqual(r.data['estado'], 'registrado')
+        self.assertEqual(Transaccion.objects.get().monto, 19800)

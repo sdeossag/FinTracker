@@ -469,6 +469,35 @@ def reprocesar_pendientes(usuario):
     return registrados
 
 
+def fragmento(texto, n=50):
+    t = ' '.join((texto or '').split())
+    return t if len(t) <= n else t[:n - 1] + '…'
+
+
+def parece_sms(texto):
+    """
+    Un SMS de movimiento trae letras y un número. Si llega algo como '85784' o 'Mensaje',
+    el atajo está mandando otra variable (el remitente, el nombre del objeto) y no el texto.
+    """
+    t = (texto or '').strip()
+    return len(t) >= 20 and re.search(r'[a-záéíóúñ]', t, re.I) and re.search(r'\d', t)
+
+
+def releer(msg, hoy=None):
+    """Vuelve a leer un SMS guardado (p. ej. uno ignorado) con las reglas de hoy."""
+    hoy = hoy or timezone.localdate()
+    datos, metodo, motivo = entender(msg.remitente, msg.texto)
+    msg.datos, msg.metodo, msg.motivo = datos or {}, metodo, motivo
+    msg.estado = 'descartado' if datos and datos.get('clase') == 'otro' else 'pendiente'
+    msg.save()
+    if msg.datos.get('monto') and msg.estado == 'pendiente':
+        motivo = registrar(msg, msg.datos, list(Cuenta.objects.filter(usuario=msg.usuario, activa=True)), hoy)
+        if motivo:
+            msg.motivo = motivo
+            msg.save(update_fields=['motivo'])
+    return msg
+
+
 def resumen_para_atajo(msg):
     """Texto corto para la notificación del iPhone."""
     if msg.estado == 'registrado' and msg.transaccion:
@@ -476,5 +505,6 @@ def resumen_para_atajo(msg):
         monto = f'${t.monto:,.0f}'.replace(',', '.')
         return f'Registrado: {monto} · {t.nombre}'
     if msg.estado == 'descartado':
-        return 'Ignorado: no es un movimiento.'
+        # Mostrar lo que llegó: si no es el SMS, el problema está en la variable del atajo
+        return f'Ignorado: no parece un movimiento. Llegó: «{fragmento(msg.texto)}»'
     return f'Por revisar en FinTracker: {msg.motivo or "falta un dato"}'

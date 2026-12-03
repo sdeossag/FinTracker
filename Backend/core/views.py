@@ -30,7 +30,8 @@ from . import notificaciones, semana
 from .seguridad import error_email, error_usuario
 from .tarjetas import estados_tarjetas
 from .ingesta import (
-    billetera, entender, plan_de_registro, procesar_sms, reprocesar_pendientes, resumen_para_atajo,
+    billetera, entender, fragmento, parece_sms, plan_de_registro, procesar_sms, releer, reprocesar_pendientes,
+    resumen_para_atajo,
 )
 from .models import (
     Cuenta, Categoria, MensajeBanco, Transaccion, TransaccionCategoria, TransaccionRecurrente,
@@ -694,6 +695,14 @@ class IngestaSMSView(APIView):
             return Response({'error': 'El SMS llegó vacío.', 'mensaje': 'Conexión OK. Falta el texto del SMS.'},
                             status=status.HTTP_400_BAD_REQUEST)
 
+        if not parece_sms(texto):
+            # No se guarda: así, cuando se arregle el atajo, el SMS real no choca con este
+            return Response({
+                'error': 'Lo que llegó no es el texto de un SMS.',
+                'mensaje': f'FinTracker recibió «{fragmento(texto)}» y no el SMS. En el atajo, el campo '
+                           'texto debe ser la variable Entrada del atajo (con su propiedad Contenido).',
+            }, status=status.HTTP_400_BAD_REQUEST)
+
         msg, nuevo = procesar_sms(perfil.usuario, str(request.data.get('remitente', '')), texto)
         return Response(
             {'estado': msg.estado, 'mensaje': resumen_para_atajo(msg), 'repetido': not nuevo},
@@ -784,6 +793,14 @@ class MensajeBancoViewSet(viewsets.ReadOnlyModelViewSet):
         msg.estado = 'descartado'
         msg.save(update_fields=['estado'])
         return Response(self.get_serializer(msg).data)
+
+    @action(detail=True, methods=['post'], url_path='releer')
+    def releer_mensaje(self, request, pk=None):
+        """Un SMS ignorado que sí era un movimiento: se lee de nuevo y se registra si se puede."""
+        msg = self.get_object()
+        if msg.texto.startswith('(mensaje de seguridad'):
+            return Response({'error': 'Ese mensaje no se guardó por seguridad.'}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(releer(msg)).data)
 
     @action(detail=True, methods=['post'], url_path='asignar-cuenta')
     def asignar_cuenta(self, request, pk=None):

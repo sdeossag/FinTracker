@@ -44,6 +44,24 @@ export default function Revisar() {
   const recargar = () => setIntento(n => n + 1)
   const pendientes = mensajes.filter(m => m.estado === 'pendiente')
   const registrados = mensajes.filter(m => m.estado === 'registrado').slice(0, 15)
+  // Los de seguridad no guardan texto: no hay nada que releer
+  const ignorados = mensajes
+    .filter(m => m.estado === 'descartado' && !m.texto.startsWith('(mensaje de seguridad'))
+    .slice(0, 10)
+
+  // Un ignorado que sí era un movimiento: se lee de nuevo con las reglas de hoy
+  const releer = async (msg) => {
+    try {
+      const { data } = await api.post(`/mensajes/${msg.id}/releer/`)
+      setMensajes(ms => ms.map(m => m.id === msg.id ? data : m))
+      vibrar()
+      if (data.estado === 'registrado') toast.success('Registrado', { description: data.transaccion_nombre || titulo(data.datos || {}) })
+      else if (data.estado === 'pendiente') toast('Ahora está por revisar', { description: data.motivo || 'Falta un dato.' })
+      else toast('Sigue sin parecer un movimiento')
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'No se pudo leer de nuevo')
+    }
+  }
 
   const descartar = async (msg) => {
     // Optimista: desaparece al instante; si falla, vuelve
@@ -103,6 +121,28 @@ export default function Revisar() {
                   onDescartar={() => descartar(msg)}
                 />
               ))}
+            </section>
+          )}
+
+          {ignorados.length > 0 && (
+            <section aria-label="Ignorados" style={{ marginBottom: 32 }}>
+              <h2 className="seccion-label">Ignorados</h2>
+              <div className="lista-grupo">
+                {ignorados.map(msg => (
+                  <div key={msg.id} className="fila" style={{ alignItems: 'flex-start', paddingTop: 12, paddingBottom: 12 }}>
+                    <div className="fila-cuerpo">
+                      <p className="sms-texto" style={{ marginBottom: 6 }}>{msg.texto}</p>
+                      <p className="fila-sub">{cuando(msg.recibido_en)}</p>
+                    </div>
+                    <button className="btn-texto" onClick={() => releer(msg)} style={{ flexShrink: 0, fontSize: 15 }}>
+                      Leer de nuevo
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <p className="seccion-pie">
+                Si un SMS de compra quedó aquí, tócalo para leerlo otra vez. Si lo que ves no es el texto del SMS, revisa el atajo: el campo texto debe ser la variable Entrada del atajo.
+              </p>
             </section>
           )}
 
