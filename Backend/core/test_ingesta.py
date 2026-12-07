@@ -251,7 +251,8 @@ class IATests(TestCase):
     def setUp(self):
         self.ana = User.objects.create_user('ana', password='clave-segura')
         Cuenta.objects.create(usuario=self.ana, nombre='Bancolombia', terminaciones='3333')
-        self.texto = 'Bancolombia: Retiraste $200.000 en cajero ESTACION PRIMAVERA de tu cuenta *3333 el 21/09/26.'
+        self.texto = ('Bancolombia te informa: se realizo un debito automatico por $200.000 a SEGUROS SURA '
+                      'desde tu cuenta *3333 el 21/09/26.')
 
     def groq(self, contenido):
         resp = MagicMock()
@@ -267,7 +268,7 @@ class IATests(TestCase):
     @patch.dict('os.environ', {'GROQ_API_KEY': 'prueba'})
     def test_ia_registra_formato_nuevo(self):
         with self.groq('{"es_movimiento": true, "clase": "compra", "monto": "$200.000", '
-                       '"comercio": "Retiro cajero", "digitos": "3333", "fecha": "21/09/2026"}'):
+                       '"comercio": "Seguros Sura", "digitos": "3333", "fecha": "21/09/2026"}'):
             msg = self.procesar()
         self.assertEqual((msg.estado, msg.metodo, msg.transaccion.monto), ('registrado', 'ia', 200000))
 
@@ -328,3 +329,73 @@ class AtajoMalConfiguradoTests(TestCase):
         r = api.post(f'/api/mensajes/{msg.id}/releer/')
         self.assertEqual(r.data['estado'], 'registrado')
         self.assertEqual(Transaccion.objects.get().monto, 19800)
+
+
+class FormatosNuevosTests(TestCase):
+    """Formatos que antes dependían de la IA y quedaban 'Ignorados'."""
+
+    def setUp(self):
+        self.ana = User.objects.create_user('ana', password='clave-segura')
+        self.banco = Cuenta.objects.create(usuario=self.ana, nombre='Bancolombia', terminaciones='3333 2222')
+        self.visa = Cuenta.objects.create(usuario=self.ana, nombre='Visa', tipo='credito', dia_corte=15,
+                                          dia_pago=30, terminaciones='7992')
+        self.nequi = Cuenta.objects.create(usuario=self.ana, nombre='Nequi')
+
+    def procesar(self, texto):
+        from .ingesta import procesar_sms
+        with patch('core.ingesta.timezone.localdate', return_value=HOY), patch.dict('os.environ', {}, clear=True):
+            return procesar_sms(self.ana, '85540', texto)[0]
+
+    def test_los_lee_sin_ia(self):
+        casos = {
+            'Bancolombia: Pagaste $85.000 a EPM desde tu producto *3333 el 21/09/2026 a las 10:00. Si tienes dudas':
+                ('compra', 85000, 'Epm', '3333'),
+            'Bancolombia: Retiraste $200.000 en CAJERO CC ANDINO de tu T.Deb *2222 el 21/09/2026':
+                ('retiro', 200000, 'Cajero Cc Andino', '2222'),
+            'Bancolombia: Transferiste $50,000.00 desde tu cuenta *3333 a la llave @juanp el 21/09/26':
+                ('enviada', 50000, '', '3333'),
+            'Bancolombia: Recibiste un pago de NOMBRE APELLIDO por $120,000.00 en tu cuenta *3333':
+                ('recibida', 120000, '', '3333'),
+            'Nequi: Enviaste $30.000 a JUAN PEREZ': ('enviada', 30000, '', ''),
+            'NEQUI: Recibiste $20.000 de MARIA LOPEZ': ('recibida', 20000, '', ''),
+        }
+        for texto, (clase, monto, comercio, digitos) in casos.items():
+            d = con_patrones(texto)
+            self.assertEqual((d['clase'], d['monto'], d['comercio'], d['digitos']), (clase, monto, comercio, digitos), texto)
+        self.assertEqual(con_patrones('Nequi: Enviaste $30.000 a JUAN PEREZ')['contraparte'], 'Juan Perez')
+
+    def test_registra_retiro_y_envio(self):
+        self.assertEqual(self.procesar('Bancolombia: Retiraste $200.000 en CAJERO de tu T.Deb *2222').transaccion.nombre,
+                         'Retiro de efectivo')
+        Cuenta.objects.create(usuario=self.ana, nombre='Efectivo')
+        t = self.procesar('Bancolombia: Retiraste $100.000 en CAJERO X de tu T.Deb *2222').transaccion
+        self.assertEqual((t.tipo, t.cuenta_destino.nombre), ('transferencia', 'Efectivo'))
+        t = self.procesar('Nequi: Enviaste $30.000 a JUAN PEREZ').transaccion
+        self.assertEqual((t.nombre, t.cuenta_origen), ('Transferencia a Juan Perez', self.nequi))
+
+    def test_compra_en_dolares_no_se_registra_como_pesos(self):
+        msg = self.procesar('Bancolombia: Compraste USD12,99 en NETFLIX.COM con tu T.Cred *7992')
+        self.assertEqual((msg.estado, msg.datos['moneda'], msg.datos['monto_original']), ('pendiente', 'USD', '12.99'))
+        self.assertIn('USD 12.99', msg.motivo)
+        self.assertFalse(Transaccion.objects.exists())
+
+    @patch.dict('os.environ', {'GROQ_API_KEY': 'x'})
+    def test_si_habla_de_plata_nunca_se_ignora(self):
+        from .ingesta import procesar_sms
+        texto = 'Bancolombia te informa: se realizo un cobro por $45.000 de tu cuenta *3333 por cuota de manejo'
+        with patch('core.ingesta.pedir_a_groq', return_value={'es_movimiento': False}),              patch('core.ingesta.timezone.localdate', return_value=HOY):
+            msg = procesar_sms(self.ana, '85540', texto)[0]
+        self.assertEqual((msg.estado, msg.datos['monto']), ('pendiente', 45000))
+        with patch('core.ingesta.pedir_a_groq', return_value={'es_movimiento': False}):
+            msg = procesar_sms(self.ana, '85540', 'Bancolombia: conoce tu nueva app y sus beneficios hoy mismo 2026')[0]
+        self.assertEqual(msg.estado, 'descartado')
+
+    def test_releer_ignorados(self):
+        from .ingesta import releer_ignorados
+        MensajeBanco.objects.create(usuario=self.ana, remitente='85540', huella='a', estado='descartado',
+                                    texto='Bancolombia: Pagaste $85.000 a EPM desde tu producto *3333')
+        MensajeBanco.objects.create(usuario=self.ana, remitente='85540', huella='b', estado='descartado',
+                                    texto='(mensaje de seguridad, no se guarda)')
+        with patch.dict('os.environ', {}, clear=True):
+            self.assertEqual(releer_ignorados(self.ana), 1)
+        self.assertEqual(Transaccion.objects.get().nombre, 'Epm')

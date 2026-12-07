@@ -49,6 +49,23 @@ export default function Revisar() {
     .filter(m => m.estado === 'descartado' && !m.texto.startsWith('(mensaje de seguridad'))
     .slice(0, 10)
 
+  // Todos los ignorados recientes de una vez (tras una mejora del lector)
+  const [releyendo, setReleyendo] = useState(false)
+  const releerTodos = async () => {
+    setReleyendo(true)
+    try {
+      const { data } = await api.post('/mensajes/releer-ignorados/')
+      vibrar()
+      toast.success(data.registrados ? `${data.registrados} registrado${data.registrados > 1 ? 's' : ''}` : 'Listo',
+        { description: data.registrados ? 'Los demás quedaron por revisar o siguen ignorados.' : 'Ninguno se pudo registrar solo; revisa los que quedaron arriba.' })
+      recargar()
+    } catch {
+      toast.error('No se pudieron leer de nuevo')
+    } finally {
+      setReleyendo(false)
+    }
+  }
+
   // Un ignorado que sí era un movimiento: se lee de nuevo con las reglas de hoy
   const releer = async (msg) => {
     try {
@@ -126,7 +143,13 @@ export default function Revisar() {
 
           {ignorados.length > 0 && (
             <section aria-label="Ignorados" style={{ marginBottom: 32 }}>
-              <h2 className="seccion-label">Ignorados</h2>
+              <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
+                <h2 className="seccion-label">Ignorados</h2>
+                <button className="btn-texto" onClick={releerTodos} disabled={releyendo}
+                  style={{ minHeight: 32, marginBottom: 4, fontSize: 15 }}>
+                  {releyendo ? 'Leyendo…' : 'Leer todos'}
+                </button>
+              </div>
               <div className="lista-grupo">
                 {ignorados.map(msg => (
                   <div key={msg.id} className="fila" style={{ alignItems: 'flex-start', paddingTop: 12, paddingBottom: 12 }}>

@@ -12,6 +12,7 @@ import os
 import re
 import unicodedata
 from datetime import date, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 
 import requests
 from django.db import IntegrityError, transaction as db_transaction
@@ -28,24 +29,42 @@ GROQ_MODELO = os.getenv('GROQ_MODEL', 'openai/gpt-oss-20b')
 # Minutos en que un envío y un recibo del mismo monto se consideran la misma transferencia
 VENTANA_TRANSFERENCIA = timedelta(minutes=30)
 
-MONTO = r'(?:cop|\$)?\s?(?P<monto>\d[\d.,]*)'
+# Monto con su moneda: 'COP19.800', '$85.000', 'USD12,99', 'US$ 9.99', '€8,50', '12,99 USD'
+MONTO = (r'(?P<moneda>cop|usd|eur|us\$|€|\$)?\s?(?P<monto>\d[\d.,]*\d|\d)'
+         r'(?:\s?(?P<moneda2>cop|usd|eur)\b)?')
 FECHA = r'(?P<fecha>\d{1,2}/\d{1,2}/\d{2,5})'
+# Dónde termina el nombre del comercio: antes de "con tu…", ", el 21/09", ". Si tienes dudas" o el final
+COMERCIO = r'(?P<comercio>.+?)(?=\s+(?:con|desde|de)\s+tu\b|,\s|\s+el\s+\d{1,2}/|\.(?:\s|$)|\s*$)'
+# "con tu T.Cred *7992", "desde tu producto *3333", "de tu T.Deb *2222"
+PRODUCTO = r'(?:\s+(?:con|desde|de)\s+tu\s+[^*\n]{0,30}?\*(?P<digitos>\d+))?'
+CUANDO = rf'(?:,?\s+el\s+{FECHA})?'
+# A quién: "a la cuenta *9876543210", "a la llave @juan" o "a JUAN PEREZ"
+DESTINO = (r'a\s+(?:la\s+cuenta\s+\*(?P<destino>\d+)|la\s+llave\s+(?P<llave>[^\s,]+)'
+           r'|(?P<contraparte>[^\s\d*$][^\n]*?))(?=\s+el\s+\d|\s+desde\s|[.,](?:\s|$)|\s*$)')
 
 # Cada patrón: (clase, regex). La clase decide qué transacción se crea.
 PATRONES = [
-    ('compra', re.compile(
-        rf'compraste\s+{MONTO}\s+en\s+(?P<comercio>.+?)\s+con\s+tu\s+t\.?\s?(?:cred|deb)\w*\.?\s*\*(?P<digitos>\d+)'
-        rf'(?:,?\s+el\s+{FECHA})?', re.I | re.S)),
-    ('compra', re.compile(
-        rf'pagaste\s+{MONTO}\s+en\s+(?P<comercio>.+?)(?:\s+con\s+tu\s+.*?\*(?P<digitos>\d+))?(?:,?\s+el\s+{FECHA})?[.\s]*$',
-        re.I | re.S)),
+    ('compra', re.compile(rf'compraste\s+{MONTO}\s+en\s+{COMERCIO}{PRODUCTO}{CUANDO}', re.I)),
+    ('compra', re.compile(rf'pagaste\s+{MONTO}\s+(?:en|a)\s+{COMERCIO}{PRODUCTO}{CUANDO}', re.I)),
+    ('retiro', re.compile(rf'retiraste\s+{MONTO}(?:\s+en\s+{COMERCIO})?{PRODUCTO}{CUANDO}', re.I)),
     ('recibida', re.compile(
-        rf'recibiste\s+(?:una\s+transferencia\s+)?de\s+(?P<contraparte>.+?)\s+por\s+{MONTO}'
-        rf'(?:\s+en\s+tu\s+cuenta\s+\*(?P<digitos>\d+))?(?:.*?\bel\s+{FECHA})?', re.I | re.S)),
+        rf'recibiste\s+(?:(?:una|un)\s+(?:transferencia|pago|abono|consignaci[oó]n)\s+)?de\s+(?P<contraparte>.+?)'
+        rf'\s+por\s+{MONTO}(?:\s+en\s+tu\s+cuenta\s+\*(?P<digitos>\d+))?(?:.*?\bel\s+{FECHA})?', re.I | re.S)),
+    # Nequi: "Recibiste $20.000 de MARIA LOPEZ"
+    ('recibida', re.compile(
+        rf'recibiste\s+{MONTO}\s+de\s+(?P<contraparte>[^\n]+?)(?=\s+el\s+\d|[.,](?:\s|$)|\s*$)', re.I)),
     ('enviada', re.compile(
-        rf'transferiste\s+{MONTO}\s+desde\s+tu\s+cuenta\s+\*(?P<digitos>\d+)\s+a\s+la\s+cuenta\s+\*(?P<destino>\d+)'
-        rf'(?:\s+el\s+{FECHA})?', re.I | re.S)),
+        rf'transferiste\s+{MONTO}\s+(?:desde\s+tu\s+(?:cuenta|producto)\s+\*(?P<digitos>\d+)\s+)?{DESTINO}{CUANDO}',
+        re.I)),
+    # Nequi: "Enviaste $30.000 a JUAN PEREZ"
+    ('enviada', re.compile(rf'enviaste\s+{MONTO}\s+{DESTINO}{CUANDO}', re.I)),
 ]
+
+# Hay plata de por medio: con esto un SMS nunca se ignora, en el peor caso queda por revisar
+PALABRAS_DINERO = re.compile(
+    r'\b(compr|pag|retir|transfer|recib|envi|abon|consign|debit|cobr|avance|compra|pago|retiro)\w*', re.I)
+
+MONEDAS = {'cop': 'COP', '$': 'COP', 'usd': 'USD', 'us$': 'USD', 'eur': 'EUR', '€': 'EUR'}
 
 # Mensajes que jamás son movimientos (y que no conviene guardar)
 PALABRAS_SEGURIDAD = re.compile(r'\b(clave|c[oó]digo|otp|contrase[nñ]a|token)\b', re.I)
@@ -56,9 +75,9 @@ BILLETERAS = {'nequi': re.compile(r'^\s*nequi\b', re.I), 'daviplata': re.compile
 
 # ── Utilidades de texto ─────────────────────────────────────────────
 
-def a_pesos(texto):
+def a_numero(texto):
     """
-    '6.345,00' → 6345 · '2,250.00' → 2250 · '4.500' → 4500 · '20.799,84' → 20800.
+    '6.345,00' → 6345.00 · '2,250.00' → 2250.00 · '4.500' → 4500 · '12,99' → 12.99.
     Un separador seguido de 1–2 dígitos al final es decimal; los demás son de miles.
     """
     t = (texto or '').strip().rstrip('.,')
@@ -67,7 +86,17 @@ def a_pesos(texto):
     digitos = re.sub(r'\D', '', entero)
     if not digitos:
         return None
-    return round(int(digitos) + int(decimales.ljust(2, '0')) / 100)
+    return Decimal(f'{int(digitos)}.{decimales.ljust(2, "0")}')
+
+
+def a_pesos(texto):
+    """El monto redondeado a pesos: '20.799,84' → 20800."""
+    n = a_numero(texto)
+    return int(n.quantize(Decimal('1'), rounding=ROUND_HALF_UP)) if n is not None else None
+
+
+def numeros_en_texto(texto):
+    return {a_numero(n) for n in re.findall(r'\d[\d.,]*\d|\d', texto)} - {None}
 
 
 def montos_en_texto(texto):
@@ -113,20 +142,36 @@ def billetera(remitente, texto):
     return None
 
 
+def moneda_de(*marcas):
+    for m in marcas:
+        if m and m.lower() in MONEDAS:
+            return MONEDAS[m.lower()]
+    return 'COP'
+
+
 def con_patrones(texto):
     for clase, patron in PATRONES:
         m = patron.search(texto)
         if not m:
             continue
         g = m.groupdict()
-        monto = a_pesos(g.get('monto'))
-        if not monto:
+        numero = a_numero(g.get('monto'))
+        if not numero:
             continue
+        moneda = moneda_de(g.get('moneda'), g.get('moneda2'))
+        # Una llave es como un nombre: sirve para el nombre del movimiento, no para buscar cuenta
+        if g.get('contraparte'):
+            contraparte = limpiar_comercio(enmascarar(g['contraparte']))
+        else:
+            contraparte = f'llave {enmascarar(g["llave"])}' if g.get('llave') else ''
         return {
             'clase': clase,
-            'monto': monto,
+            'monto': a_pesos(g.get('monto')),
+            'moneda': moneda,
+            # Con centavos, tal como vino: los dólares y euros los necesitan
+            'monto_original': str(numero),
             'comercio': limpiar_comercio(g['comercio']) if g.get('comercio') else '',
-            'contraparte': limpiar_comercio(g['contraparte']) if g.get('contraparte') else '',
+            'contraparte': contraparte,
             'digitos': g.get('digitos') or '',
             'destino': (g.get('destino') or '')[-4:],  # de terceros: solo lo necesario
             'fecha_texto': g.get('fecha') or '',
@@ -134,13 +179,21 @@ def con_patrones(texto):
     return None
 
 
+def parece_movimiento(texto):
+    """Habla de plata y trae una cifra: aunque no se entienda, no se ignora."""
+    return bool(PALABRAS_DINERO.search(texto or '')) and bool(montos_en_texto(texto or ''))
+
+
 PROMPT_IA = """Extrae el movimiento de este SMS de un banco colombiano. Responde SOLO un JSON:
-{"es_movimiento": bool, "clase": "compra"|"recibida"|"enviada"|"otro",
- "monto": "el monto tal como aparece en el texto", "comercio": str, "contraparte": str,
+{"es_movimiento": bool, "clase": "compra"|"retiro"|"recibida"|"enviada"|"otro",
+ "monto": "el monto tal como aparece en el texto, sin la moneda", "moneda": "COP"|"USD"|"EUR",
+ "comercio": str, "contraparte": str,
  "digitos": "últimos dígitos de la tarjeta o cuenta propia, sin *", "destino": "dígitos de la cuenta destino o vacío",
  "fecha": "dd/mm/aaaa o vacío"}
-"compra" = pago o compra (incluye retiros y pagos PSE). "recibida" = plata que entra. "enviada" = transferencia que sale.
-Si es publicidad, un código o un aviso sin plata, es_movimiento=false."""
+"compra" = pago o compra con tarjeta, PSE o QR. "retiro" = retiro de efectivo en cajero o corresponsal.
+"recibida" = plata que entra. "enviada" = transferencia o envío que sale.
+Cualquier SMS que diga que salió o entró plata ES un movimiento, aunque el formato sea raro.
+es_movimiento=false solo para publicidad, códigos, avisos de seguridad o mensajes sin plata."""
 
 
 def pedir_a_groq(sistema, mensaje):
@@ -184,16 +237,19 @@ def con_ia(texto):
         return None, 'No pude leer este SMS automáticamente.'
     if not datos.get('es_movimiento'):
         return {'clase': 'otro'}, 'No parece un movimiento de plata.'
-    monto = a_pesos(str(datos.get('monto', '')))
+    numero = a_numero(str(datos.get('monto', '')))
     # La IA puede equivocarse con los números: el monto tiene que estar en el SMS
-    if not monto or monto not in montos_en_texto(texto):
+    if not numero or numero not in numeros_en_texto(texto):
         return None, 'No pude confirmar el monto de este SMS.'
-    clase = datos.get('clase') if datos.get('clase') in ('compra', 'recibida', 'enviada') else None
+    clase = datos.get('clase') if datos.get('clase') in ('compra', 'retiro', 'recibida', 'enviada') else None
     if not clase:
         return None, 'No entendí qué tipo de movimiento es.'
+    moneda = str(datos.get('moneda') or 'COP').upper()
     return {
         'clase': clase,
-        'monto': monto,
+        'monto': a_pesos(str(datos.get('monto'))),
+        'moneda': moneda if moneda in ('COP', 'USD', 'EUR') else 'COP',
+        'monto_original': str(numero),
         'comercio': limpiar_comercio(str(datos.get('comercio') or '')),
         'contraparte': limpiar_comercio(str(datos.get('contraparte') or '')),
         'digitos': re.sub(r'\D', '', str(datos.get('digitos') or '')),
@@ -341,7 +397,19 @@ def plan_de_registro(usuario, datos, cuentas, pista_billetera, hoy):
             return None, 'El SMS no dice de qué cuenta salió la plata.'
         return None, f'No sé a qué cuenta corresponde {etiqueta}.'
 
+    moneda = datos.get('moneda') or 'COP'
+    if moneda != 'COP':
+        return None, (f'Fue en {moneda} {datos.get("monto_original")}: regístralo a mano con el valor '
+                      'en pesos que te cobró el banco.')
+
     clase = datos['clase']
+    if clase == 'retiro':
+        # Sacar plata del cajero no es gasto si tienes una cuenta de efectivo: es moverla
+        efectivo = next((c for c in cuentas if c.id != cuenta.id and 'efectivo' in c.nombre.lower()), None)
+        if efectivo:
+            return {**base, 'tipo': 'transferencia', 'nombre': f'Retiro a {efectivo.nombre}',
+                    'cuenta_origen': cuenta, 'cuenta_destino': efectivo}, ''
+        return {**base, 'tipo': 'gasto', 'nombre': 'Retiro de efectivo', 'cuenta_origen': cuenta}, ''
     if clase == 'compra':
         nombre = datos.get('comercio') or 'Compra'
         return {**base, 'tipo': 'gasto', 'nombre': nombre, 'cuenta_origen': cuenta}, ''
@@ -355,8 +423,9 @@ def plan_de_registro(usuario, datos, cuentas, pista_billetera, hoy):
             return {**base, 'tipo': 'transferencia', 'nombre': f'Transferencia a {destino.nombre}',
                     'cuenta_origen': cuenta, 'cuenta_destino': destino}, ''
         d = datos.get('destino') or ''
-        return {**base, 'tipo': 'gasto', 'nombre': f'Transferencia a *{d[-4:]}' if d else 'Transferencia enviada',
-                'cuenta_origen': cuenta}, ''
+        a = datos.get('contraparte')
+        nombre = f'Transferencia a *{d[-4:]}' if d else f'Transferencia a {a}' if a else 'Transferencia enviada'
+        return {**base, 'tipo': 'gasto', 'nombre': nombre, 'cuenta_origen': cuenta}, ''
     return None, 'No entendí qué tipo de movimiento es.'
 
 
@@ -426,29 +495,55 @@ def procesar_sms(usuario, remitente, texto):
     if existente:
         return existente, False
 
-    if PALABRAS_SEGURIDAD.search(texto) and not con_patrones(texto):
+    if PALABRAS_SEGURIDAD.search(texto) and not con_patrones(texto) and not parece_movimiento(texto):
         # Códigos y claves: no se guarda el texto
         msg = MensajeBanco(usuario=usuario, remitente=remitente, texto='(mensaje de seguridad, no se guarda)',
                            huella=h, estado='descartado', motivo='Mensaje de seguridad.')
     else:
-        datos, metodo, motivo = entender(remitente, texto)
-        msg = MensajeBanco(usuario=usuario, remitente=remitente, texto=enmascarar(texto), huella=h,
-                           metodo=metodo, datos=datos or {}, motivo=motivo)
-        if datos and datos.get('clase') == 'otro':
-            msg.estado = 'descartado'
+        msg = MensajeBanco(usuario=usuario, remitente=remitente, texto=enmascarar(texto), huella=h)
+        leer(msg, texto)
     try:
         msg.save()
     except IntegrityError:
         # Llegó dos veces al mismo tiempo
         return MensajeBanco.objects.get(usuario=usuario, huella=h), False
 
-    if msg.datos.get('monto') and msg.estado == 'pendiente':
-        cuentas = list(Cuenta.objects.filter(usuario=usuario, activa=True))
-        motivo = registrar(msg, msg.datos, cuentas, hoy)
+    intentar_registro(msg, hoy)
+    return msg, True
+
+
+CLASES = ('compra', 'retiro', 'recibida', 'enviada')
+
+
+def leer(msg, texto):
+    """Entiende el SMS y deja el mensaje en su estado inicial (sin guardar)."""
+    datos, metodo, motivo = entender(msg.remitente, texto)
+    msg.datos, msg.metodo, msg.motivo = datos or {}, metodo, motivo
+    msg.estado = 'pendiente'
+    if datos and datos.get('clase') == 'otro':
+        if parece_movimiento(texto):
+            # La IA dijo que no, pero habla de plata y trae una cifra: mejor que lo mires tú
+            msg.datos = {'monto': monto_probable(texto)}
+            msg.motivo = 'No estoy seguro de qué movimiento es. Revísalo y regístralo a mano.'
+        else:
+            msg.estado = 'descartado'
+
+
+def intentar_registro(msg, hoy):
+    if msg.estado == 'pendiente' and msg.datos.get('monto') and msg.datos.get('clase') in CLASES:
+        motivo = registrar(msg, msg.datos, list(Cuenta.objects.filter(usuario=msg.usuario, activa=True)), hoy)
         if motivo:
             msg.motivo = motivo
             msg.save(update_fields=['motivo'])
-    return msg, True
+
+
+def monto_probable(texto):
+    """La primera cifra con signo de moneda ('$85.000', 'COP19.800'), o la más grande."""
+    m = re.search(r'(?:cop|usd|eur|us\$|€|\$)\s?(\d[\d.,]*\d|\d)', texto, re.I)
+    if m:
+        return a_pesos(m.group(1))
+    montos = montos_en_texto(texto)
+    return max(montos) if montos else None
 
 
 def reprocesar_pendientes(usuario):
@@ -457,7 +552,7 @@ def reprocesar_pendientes(usuario):
     hoy = timezone.localdate()
     registrados = 0
     for msg in MensajeBanco.objects.filter(usuario=usuario, estado='pendiente').exclude(datos={}):
-        if not msg.datos.get('monto'):
+        if not msg.datos.get('monto') or msg.datos.get('clase') not in CLASES:
             continue
         motivo = registrar(msg, msg.datos, cuentas, hoy)
         if motivo:
@@ -485,17 +580,22 @@ def parece_sms(texto):
 
 def releer(msg, hoy=None):
     """Vuelve a leer un SMS guardado (p. ej. uno ignorado) con las reglas de hoy."""
-    hoy = hoy or timezone.localdate()
-    datos, metodo, motivo = entender(msg.remitente, msg.texto)
-    msg.datos, msg.metodo, msg.motivo = datos or {}, metodo, motivo
-    msg.estado = 'descartado' if datos and datos.get('clase') == 'otro' else 'pendiente'
+    leer(msg, msg.texto)
     msg.save()
-    if msg.datos.get('monto') and msg.estado == 'pendiente':
-        motivo = registrar(msg, msg.datos, list(Cuenta.objects.filter(usuario=msg.usuario, activa=True)), hoy)
-        if motivo:
-            msg.motivo = motivo
-            msg.save(update_fields=['motivo'])
+    intentar_registro(msg, hoy or timezone.localdate())
     return msg
+
+
+def releer_ignorados(usuario, dias=60):
+    """Tras mejorar el lector: vuelve a leer los ignorados recientes. Devuelve cuántos se registraron."""
+    desde = timezone.now() - timedelta(days=dias)
+    hoy = timezone.localdate()
+    registrados = 0
+    for msg in MensajeBanco.objects.filter(usuario=usuario, estado='descartado', recibido_en__gte=desde) \
+            .exclude(texto__startswith='(mensaje de seguridad'):
+        releer(msg, hoy)
+        registrados += msg.estado == 'registrado'
+    return registrados
 
 
 def resumen_para_atajo(msg):

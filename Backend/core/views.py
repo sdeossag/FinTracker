@@ -30,7 +30,8 @@ from . import notificaciones, semana
 from .seguridad import error_email, error_usuario
 from .tarjetas import estados_tarjetas
 from .ingesta import (
-    billetera, entender, fragmento, parece_sms, plan_de_registro, procesar_sms, releer, reprocesar_pendientes,
+    billetera, entender, fragmento, parece_sms, plan_de_registro, procesar_sms, releer, releer_ignorados,
+    reprocesar_pendientes,
     resumen_para_atajo,
 )
 from .models import (
@@ -793,6 +794,11 @@ class MensajeBancoViewSet(viewsets.ReadOnlyModelViewSet):
         msg.estado = 'descartado'
         msg.save(update_fields=['estado'])
         return Response(self.get_serializer(msg).data)
+
+    @action(detail=False, methods=['post'], url_path='releer-ignorados')
+    def releer_todos(self, request):
+        """Los ignorados de los últimos 60 días, leídos otra vez con el lector de hoy."""
+        return Response({'registrados': releer_ignorados(request.user)})
 
     @action(detail=True, methods=['post'], url_path='releer')
     def releer_mensaje(self, request, pk=None):
