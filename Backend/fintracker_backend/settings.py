@@ -124,6 +124,8 @@ REST_FRAMEWORK = {
     ],
     'UNAUTHENTICATED_USER': None,
     'DEFAULT_PAGINATION_CLASS': None,
+    # Montos con centavos (dólares, euros) como números, no como texto
+    'COERCE_DECIMAL_TO_STRING': False,
     # Endpoints públicos: límite por IP contra abusos (el bloqueo por usuario va aparte)
     'DEFAULT_THROTTLE_RATES': {'ingesta': '120/hour', 'login': '30/hour', 'registro': '10/hour'},
 }

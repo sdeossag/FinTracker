@@ -10,6 +10,7 @@ import Marca from '../componentes/Marca'
 import { DetalleSemanaSheet, InvitacionTope, TarjetaSemana, TopeSheet } from '../componentes/Semana'
 import { useSemana } from '../utils/semana'
 import { capitalizar, formatCOP } from '../utils/formato'
+import { esExtranjera, formatMoneda } from '../utils/moneda'
 import {
   COLOR_TONO, esDeuda, fechaCorta, patrimonio, plazo, resumenTarjeta, rutaPagarTarjeta, tarjetasPorPagar,
 } from '../utils/cuentas'
@@ -238,7 +239,7 @@ export default function Inicio() {
                   fontWeight: 600, fontSize: 16, flexShrink: 0,
                   color: esDeuda(cuenta.tipo) && cuenta.balance_actual > 0 ? 'var(--gasto)' : 'var(--texto-primario)',
                 }}>
-                  {formatCOP(cuenta.balance_actual)}
+                  {formatMoneda(cuenta.balance_actual, cuenta.moneda)}
                 </span>
               </button>
             ))}
@@ -265,6 +266,10 @@ function SubCuenta({ cuenta }) {
   if (cuenta.tipo === 'credito') {
     const r = resumenTarjeta(cuenta.estado_tarjeta)
     return <p className="fila-sub" style={{ color: COLOR_TONO[r.tono] }}>{r.texto}</p>
+  }
+  // En dólares o euros: cuánto vale en pesos hoy
+  if (esExtranjera(cuenta.moneda) && cuenta.balance_cop != null) {
+    return <p className="fila-sub cifra">≈ {formatCOP(cuenta.balance_cop)}</p>
   }
   return <p className="fila-sub">{cuenta.tipo === 'pasivo' ? 'Deuda' : 'Disponible'}</p>
 }

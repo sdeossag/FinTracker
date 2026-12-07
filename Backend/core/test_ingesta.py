@@ -1,6 +1,7 @@
 # Registro automático por SMS. Los textos imitan los formatos reales de
 # Bancolombia y Nequi, con nombres y números inventados.
 from datetime import date
+from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 from django.contrib.auth.models import User
@@ -373,11 +374,17 @@ class FormatosNuevosTests(TestCase):
         t = self.procesar('Nequi: Enviaste $30.000 a JUAN PEREZ').transaccion
         self.assertEqual((t.nombre, t.cuenta_origen), ('Transferencia a Juan Perez', self.nequi))
 
-    def test_compra_en_dolares_no_se_registra_como_pesos(self):
+    def test_compra_en_dolares_se_convierte_a_pesos(self):
+        from django.utils import timezone as tz
+        from .models import TasaCambio
+        for m, cop in (('USD', 4000), ('EUR', 4500)):
+            TasaCambio.objects.create(moneda=m, cop=cop, actualizada=tz.now())
         msg = self.procesar('Bancolombia: Compraste USD12,99 en NETFLIX.COM con tu T.Cred *7992')
-        self.assertEqual((msg.estado, msg.datos['moneda'], msg.datos['monto_original']), ('pendiente', 'USD', '12.99'))
-        self.assertIn('USD 12.99', msg.motivo)
-        self.assertFalse(Transaccion.objects.exists())
+        t = msg.transaccion
+        self.assertEqual((msg.estado, t.monto, t.moneda, t.monto_moneda, t.cuenta_origen),
+                         ('registrado', 51960, 'USD', Decimal('12.99'), self.visa))
+        from .ingesta import resumen_para_atajo
+        self.assertIn('(USD 12.99)', resumen_para_atajo(msg))
 
     @patch.dict('os.environ', {'GROQ_API_KEY': 'x'})
     def test_si_habla_de_plata_nunca_se_ignora(self):

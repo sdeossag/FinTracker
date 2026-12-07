@@ -41,3 +41,24 @@ export const limpiarMonto = (texto, permitirNegativo = false) => {
 export const vibrar = (ms = 10) => {
   try { navigator.vibrate?.(ms) } catch { /* sin soporte */ }
 }
+
+// Como limpiarMonto, pero con hasta 2 decimales (dólares, euros): '1.234,5' → '1234.5'.
+// La coma es el decimal; un punto seguido de 1–2 dígitos al final también (teclado en inglés).
+export const limpiarDecimal = (texto, permitirNegativo = false) => {
+  const negativo = permitirNegativo && String(texto).includes('-')
+  const t = String(texto).replace(/[^\d.,]/g, '')
+  let entero = t
+  let decimales
+  const coma = t.lastIndexOf(',')
+  if (coma >= 0) {
+    entero = t.slice(0, coma)
+    decimales = t.slice(coma + 1)
+  } else {
+    const m = t.match(/^(.*)\.(\d{0,2})$/)
+    if (m) { entero = m[1]; decimales = m[2] }
+  }
+  entero = entero.replace(/\D/g, '').replace(/^0+(?=\d)/, '')
+  if (decimales !== undefined) decimales = decimales.replace(/\D/g, '').slice(0, 2)
+  if (!entero && decimales === undefined) return negativo ? '-' : ''
+  return (negativo ? '-' : '') + (entero || '0') + (decimales !== undefined ? `.${decimales}` : '')
+}

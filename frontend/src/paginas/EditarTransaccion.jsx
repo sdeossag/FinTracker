@@ -5,7 +5,7 @@ import api, { ensureArray } from '../api'
 import Pagina from '../componentes/Pagina'
 import Icono from '../componentes/Icono'
 import TransaccionForm from '../componentes/TransaccionForm'
-import { validarTransaccion } from '../utils/transaccion'
+import { casoMoneda, montosDesdeTransaccion, payloadMontos, validarTransaccion } from '../utils/transaccion'
 import { AvisoError, EstadoVacio } from '../componentes/Controles'
 import { ConfirmarSheet } from '../componentes/Sheet'
 import { vibrar } from '../utils/formato'
@@ -33,9 +33,10 @@ export default function EditarTransaccion() {
           api.get('/categorias/'),
         ])
         const t = resT.data
+        const ctas = ensureArray(resCuentas.data)
         setForm({
           nombre: t.nombre,
-          monto: String(t.monto),
+          ...montosDesdeTransaccion(t, ctas),
           tipo: t.tipo,
           fecha: t.fecha,
           cuenta_origen: t.cuenta_origen ? String(t.cuenta_origen) : '',
@@ -44,7 +45,7 @@ export default function EditarTransaccion() {
           notas: t.notas || '',
           cuotas: t.cuotas || 1,
         })
-        setCuentas(ensureArray(resCuentas.data))
+        setCuentas(ctas)
         setCategorias(ensureArray(resCat.data))
       } catch (err) {
         console.error('Error cargando transacción:', err)
@@ -66,7 +67,8 @@ export default function EditarTransaccion() {
   }
 
   const guardar = async () => {
-    const e = validarTransaccion(form)
+    const caso = casoMoneda(form, cuentas)
+    const e = validarTransaccion(form, caso)
     setErrores(e)
     if (Object.keys(e).length) {
       document.getElementById(Object.keys(e)[0])?.focus()
@@ -77,7 +79,7 @@ export default function EditarTransaccion() {
     try {
       await api.patch(`/transacciones/${id}/`, {
         nombre: form.nombre,
-        monto: parseInt(form.monto),
+        ...payloadMontos(form, caso),
         tipo: form.tipo,
         fecha: form.fecha,
         cuenta_origen: form.cuenta_origen || null,
@@ -91,7 +93,8 @@ export default function EditarTransaccion() {
       navigate('/transacciones')
     } catch (err) {
       console.error('Error guardando:', err)
-      setErrorServidor('No se pudo guardar. Intenta de nuevo.')
+      const d = err.response?.data
+      setErrorServidor((Array.isArray(d?.non_field_errors) && d.non_field_errors[0]) || 'No se pudo guardar. Intenta de nuevo.')
     } finally {
       setGuardando(false)
     }

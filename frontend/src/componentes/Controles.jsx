@@ -2,7 +2,8 @@
 // campo de monto con formato COP, selector de color y estado vacío.
 import { useRef } from 'react'
 import Icono from './Icono'
-import { formatMiles, limpiarMonto } from '../utils/formato'
+import { formatMiles, limpiarDecimal, limpiarMonto } from '../utils/formato'
+import { SIMBOLO } from '../utils/moneda'
 import { REQUISITOS_PASSWORD } from '../utils/cuentaUsuario'
 
 /* ── Segmented control con indicador deslizante ─────── */
@@ -74,24 +75,30 @@ export function Interruptor({ activo, onChange, disabled, etiqueta }) {
 
 /* ── Campo de monto: teclado numérico y miles en vivo ── */
 export function CampoMonto({
-  valor, onChange, grande = false, color, permitirNegativo = false, invalido, ...resto
+  valor, onChange, grande = false, color, permitirNegativo = false, invalido, moneda = 'COP', ...resto
 }) {
+  // En dólares y euros se escriben centavos: el valor guarda '12.99' y se muestra 'US$ 12,99'
+  const conDecimales = moneda !== 'COP'
+  const simbolo = SIMBOLO[moneda] || '$'
   const texto = String(valor ?? '')
   const negativo = texto.startsWith('-')
-  const digitos = texto.replace(/\D/g, '')
-  const mostrado = digitos
-    ? `${negativo ? '-' : ''}$ ${formatMiles(digitos)}`
+  const [entero, decimales] = texto.replace('-', '').split('.')
+  const digitos = entero.replace(/\D/g, '')
+  const mostrado = digitos || decimales !== undefined
+    ? `${negativo ? '-' : ''}${simbolo} ${formatMiles(digitos || '0')}${conDecimales && decimales !== undefined ? `,${decimales}` : ''}`
     : (negativo ? '-' : '')
 
   const input = (
     <input
       type="text"
-      inputMode="numeric"
+      inputMode={conDecimales ? 'decimal' : 'numeric'}
       autoComplete="off"
       enterKeyHint="done"
-      placeholder="$ 0"
+      placeholder={`${simbolo} 0`}
       value={mostrado}
-      onChange={e => onChange(limpiarMonto(e.target.value, permitirNegativo))}
+      onChange={e => onChange(conDecimales
+        ? limpiarDecimal(e.target.value.replace(simbolo, ''), permitirNegativo)
+        : limpiarMonto(e.target.value, permitirNegativo))}
       className={grande ? 'monto-grande' : 'input cifra'}
       style={{
         ...(color ? { color } : null),

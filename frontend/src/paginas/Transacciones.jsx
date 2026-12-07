@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import api, { ensureArray } from '../api'
+import { montosDe } from '../utils/moneda'
 import Pagina from '../componentes/Pagina'
 import Icono, { TipoIcono } from '../componentes/Icono'
 import Sheet from '../componentes/Sheet'
@@ -330,13 +331,14 @@ export default function Transacciones() {
               <div className="lista-grupo">
                 {items.map(t => {
                   const cats = t.categorias || []
+                  const montos = montosDe(t)
                   return (
                     <button
                       key={t.id}
                       className="fila"
                       style={{ '--sangria': '64px' }}
                       onClick={() => navigate(`/editar/${t.id}`)}
-                      aria-label={`${t.nombre}, ${TIPO_SIGNO[t.tipo]}${formatCOP(t.monto)}. Editar`}
+                      aria-label={`${t.nombre}, ${TIPO_SIGNO[t.tipo]}${montos.principal}${montos.secundario ? ` (${montos.secundario})` : ''}. Editar`}
                     >
                       <TipoIcono tipo={t.tipo} />
                       <div className="fila-cuerpo">
@@ -363,8 +365,11 @@ export default function Transacciones() {
                           )}
                         </div>
                       </div>
-                      <span className="cifra" style={{ fontSize: 16, fontWeight: 600, color: TIPO_COLOR[t.tipo], flexShrink: 0 }}>
-                        {TIPO_SIGNO[t.tipo]}{formatCOP(t.monto)}
+                      <span style={{ flexShrink: 0, textAlign: 'right' }}>
+                        <span className="cifra" style={{ display: 'block', fontSize: 16, fontWeight: 600, color: TIPO_COLOR[t.tipo] }}>
+                          {TIPO_SIGNO[t.tipo]}{montos.principal}
+                        </span>
+                        {montos.secundario && <span className="texto-mini cifra" style={{ display: 'block', marginTop: 2 }}>{montos.secundario}</span>}
                       </span>
                       <span className="fila-chevron"><Icono nombre="chevron-right" size={16} grosor={2.2} /></span>
                     </button>

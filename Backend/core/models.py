@@ -61,6 +61,7 @@ class Cuenta(models.Model):
     ]
     # Tipos cuyo saldo es plata que se debe
     TIPOS_DEUDA = ('pasivo', 'credito')
+    MONEDAS = [('COP', 'Peso colombiano'), ('USD', 'Dólar'), ('EUR', 'Euro')]
 
     usuario = models.ForeignKey(
         User,
@@ -69,7 +70,10 @@ class Cuenta(models.Model):
     )
     nombre = models.CharField(max_length=100)
     tipo = models.CharField(max_length=20, choices=TIPOS, default='activo')
-    balance_inicial = models.BigIntegerField(default=0)  # COP sin decimales
+    # En la moneda de la cuenta (con centavos para USD y EUR)
+    balance_inicial = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    # Las tarjetas de crédito colombianas facturan en pesos: siempre COP
+    moneda = models.CharField(max_length=3, choices=MONEDAS, default='COP')
     color_hex = models.CharField(max_length=7, default='#3A86FF')
     activa = models.BooleanField(default=True)
     creada_en = models.DateTimeField(auto_now_add=True)
@@ -104,13 +108,19 @@ class Cuenta(models.Model):
 
     @property
     def balance_actual(self):
-        """Balance real. Usa las sumas anotadas por la vista si existen (1 consulta para todas)."""
-        entradas = getattr(self, 'total_entradas', None)
-        salidas = getattr(self, 'total_salidas', None)
+        """
+        Balance real, en la moneda de la cuenta: las de pesos suman `monto`; las de dólares
+        o euros, `monto_moneda`. Usa las sumas anotadas por la vista si existen (1 consulta).
+        """
+        extranjera = self.moneda != 'COP'
+        sufijo = '_moneda' if extranjera else ''
+        entradas = getattr(self, f'total_entradas{sufijo}', None)
+        salidas = getattr(self, f'total_salidas{sufijo}', None)
         if entradas is None or salidas is None:
             from django.db.models import Sum
-            entradas = self.transacciones_destino.aggregate(total=Sum('monto'))['total'] or 0
-            salidas = self.transacciones_origen.aggregate(total=Sum('monto'))['total'] or 0
+            campo = 'monto_moneda' if extranjera else 'monto'
+            entradas = self.transacciones_destino.aggregate(total=Sum(campo))['total'] or 0
+            salidas = self.transacciones_origen.aggregate(total=Sum(campo))['total'] or 0
         return self.calcular_balance(self.tipo, self.balance_inicial, entradas, salidas)
 
 
@@ -172,7 +182,13 @@ class Transaccion(models.Model):
         related_name='transacciones',
     )
     nombre = models.CharField(max_length=200)
-    monto = models.BigIntegerField()  # COP, siempre positivo
+    # Siempre en pesos (lo que vale el movimiento en COP): con él se hacen los reportes,
+    # el presupuesto y el tope semanal, sin importar la moneda de la cuenta.
+    monto = models.BigIntegerField()
+    # Si fue en otra moneda: cuánto en esa moneda y a qué tasa (pesos por unidad)
+    moneda = models.CharField(max_length=3, default='COP')
+    monto_moneda = models.DecimalField(max_digits=16, decimal_places=2, null=True, blank=True)
+    tasa = models.DecimalField(max_digits=16, decimal_places=4, null=True, blank=True)
     fecha = models.DateField()
     tipo = models.CharField(max_length=20, choices=TIPOS)
 
@@ -416,3 +432,14 @@ class AvisoEnviado(models.Model):
 
     class Meta:
         unique_together = ['usuario', 'clave']
+
+
+class TasaCambio(models.Model):
+    """Cuántos pesos vale una unidad de cada moneda. Se refresca sola cada pocas horas."""
+    moneda = models.CharField(max_length=3, unique=True)
+    cop = models.DecimalField(max_digits=16, decimal_places=4)
+    actualizada = models.DateTimeField()
+    fuente = models.CharField(max_length=60, blank=True, default='')
+
+    def __str__(self):
+        return f'1 {self.moneda} = {self.cop} COP'

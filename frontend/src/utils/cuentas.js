@@ -15,9 +15,12 @@ export const AYUDA_TIPO_CUENTA = {
 
 export const esDeuda = (tipo) => tipo === 'pasivo' || tipo === 'credito'
 
-// Patrimonio: lo que tienes menos lo que debes
+// Saldo en pesos: las cuentas en dólares o euros, con la tasa de hoy
+export const saldoCOP = (c) => Number(c.balance_cop ?? c.balance_actual) || 0
+
+// Patrimonio: lo que tienes menos lo que debes, todo en pesos
 export const patrimonio = (cuentas) =>
-  cuentas.reduce((acc, c) => esDeuda(c.tipo) ? acc - c.balance_actual : acc + c.balance_actual, 0)
+  cuentas.reduce((acc, c) => esDeuda(c.tipo) ? acc - saldoCOP(c) : acc + saldoCOP(c), 0)
 
 const aFecha = (iso) => new Date(iso + 'T00:00:00')
 

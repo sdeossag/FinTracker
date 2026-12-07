@@ -629,6 +629,35 @@ select.input {
   transition: transform 600ms var(--ease-out), background-color 200ms ease;
 }
 
+/* ── Moneda bajo el monto ────────────────────── */
+.monto-pie {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-height: 24px;
+  margin-top: 8px;
+}
+.moneda-pildora {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 0 10px 0 12px;
+  border-radius: 15px;
+  background: var(--card-hover);
+  color: var(--texto-secundario);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  transition: transform 140ms var(--ease-out);
+}
+.moneda-pildora:active { transform: scale(0.96); }
+.moneda-pildora .selector-oculto { inset: -7px; width: auto; }   /* 44 px de área táctil */
+@media (prefers-reduced-motion: reduce) { .moneda-pildora:active { transform: none; } }
+
 /* ── Presupuesto semanal ─────────────────────── */
 .semana-tarjeta {
   display: block;

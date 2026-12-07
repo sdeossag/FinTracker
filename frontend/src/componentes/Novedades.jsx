@@ -12,21 +12,19 @@ import { hayNovedades, marcarNovedadesVistas } from '../utils/novedades'
 const HAY_ATAJO = !!import.meta.env.VITE_ATAJO_URL
 
 const NOVEDADES = [
-  { icono: 'objetivo', color: '#30D158', titulo: 'Tope semanal',
-    texto: 'Ponle un máximo a lo que gastas de lunes a domingo. En Inicio ves cuánto llevas, cuánto te queda y qué día gastaste más.' },
-  { icono: 'campana', color: '#FF453A', titulo: 'Avisos del tope',
-    texto: 'Te avisamos al llegar al 80 % y si te pasas, y cada lunes te contamos cómo cerró la semana. Actívalos en Configuración → Notificaciones.' },
-  { icono: 'etiqueta', color: '#FF9F0A', titulo: 'Los gastos fijos, aparte',
-    texto: 'En Presupuesto → Semana apaga categorías como arriendo o colegio: así el tope mide tu día a día. Las compras a cuotas cuentan solo la cuota.' },
-  { icono: 'lista', color: '#64D2FF', titulo: 'Historial de la semana',
-    texto: 'Nuevo filtro "Esta semana" en el Historial, también desde el detalle del tope.' },
-  ...(HAY_ATAJO ? [{ icono: 'mensaje', color: '#0A84FF', titulo: 'El atajo, en un toque',
-    texto: 'Instálalo desde Configuración → Registrar desde SMS del banco, pega tu token y crea la automatización.' }] : []),
+  { icono: 'banco', color: '#30D158', titulo: 'Cuentas en dólares y euros',
+    texto: 'Al crear una cuenta elige COP, USD o EUR. Sus movimientos van en esa moneda y en Inicio todo se suma en pesos con la tasa del día.' },
+  { icono: 'transferencia', color: '#0A84FF', titulo: 'Cambiar de pesos a dólares',
+    texto: 'En una transferencia entre monedas pones cuánto salió y cuánto llegó. Te sugerimos el monto con la tasa de hoy.' },
+  { icono: 'tarjeta', color: '#BF5AF2', titulo: 'Compras en el exterior',
+    texto: 'Netflix o Amazon en dólares con tu tarjeta en pesos: el SMS se convierte solo. A mano, toca la moneda debajo del monto.' },
+  { icono: 'mensaje', color: '#FF9F0A', titulo: 'Se leen más SMS',
+    texto: 'Ahora entran solos los pagos, retiros, transferencias a llaves y los envíos de Nequi. Si un SMS habla de plata, nunca se ignora: queda por revisar.' },
 ]
 
 const NOTAS = [
-  'En iPhone, FinTracker ahora se dibuja detrás de la hora y del notch. Para verlo, borra la app de la pantalla de inicio y agrégala de nuevo desde Safari.',
-  'Las versiones nuevas llegan apenas abres la app, sin tener que abrirla dos veces.',
+  'En SMS por revisar → Ignorados toca "Leer todos" para recuperar los que no se registraron antes.',
+  'Lo que gastaste en otra moneda guarda la tasa de ese día: tus meses pasados no cambian cuando se mueve el dólar.',
 ]
 
 export default function Novedades() {

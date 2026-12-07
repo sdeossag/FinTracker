@@ -7,13 +7,14 @@ import Sheet, { ConfirmarSheet } from '../componentes/Sheet'
 import TarjetaSheet from '../componentes/TarjetaSheet'
 import { AvisoError, CampoMonto, EstadoVacio, Segmentado, SelectorColor } from '../componentes/Controles'
 import { formatCOP } from '../utils/formato'
+import { MONEDAS, esExtranjera, formatMoneda } from '../utils/moneda'
 import {
   AYUDA_TIPO_CUENTA, COLOR_TONO, TIPOS_CUENTA, esDeuda, patrimonio, resumenTarjeta,
 } from '../utils/cuentas'
 
 const COLORES = ['#34C759', '#0A84FF', '#BF5AF2', '#FF9F0A', '#FFD60A', '#FF453A', '#64D2FF', '#FF375F']
 const cuentaVacia = {
-  nombre: '', tipo: 'activo', balance_inicial: '', color_hex: '#0A84FF',
+  nombre: '', tipo: 'activo', moneda: 'COP', balance_inicial: '', color_hex: '#0A84FF',
   cupo: '', dia_corte: '', dia_pago: '', terminaciones: '',
   _balance_actual_ref: 0, _balance_inicial_ref: 0,
 }
@@ -59,6 +60,7 @@ export default function Cuentas() {
     setForm({
       nombre: cuenta.nombre,
       tipo: cuenta.tipo,
+      moneda: cuenta.moneda || 'COP',
       balance_inicial: String(cuenta.balance_inicial),
       color_hex: cuenta.color_hex,
       cupo: cuenta.cupo != null ? String(cuenta.cupo) : '',
@@ -89,17 +91,19 @@ export default function Cuentas() {
       return
     }
     let balanceInicialFinal
+    // Pesos sin decimales; dólares y euros con centavos
+    const leer = (v) => (esExtranjera(form.moneda) ? parseFloat(v || '0') : parseInt(v || '0'))
     if (editandoId) {
-      const balanceActualDeseado = parseInt(form._balance_actual_editable || '0')
+      const balanceActualDeseado = leer(form._balance_actual_editable)
       if (isNaN(balanceActualDeseado)) {
         setErrorForm('El saldo debe ser un número.')
         return
       }
       // Recalcula balance_inicial para que balance_actual sea el valor deseado
-      const delta = form._balance_actual_ref - form._balance_inicial_ref
-      balanceInicialFinal = balanceActualDeseado - delta
+      const delta = Number(form._balance_actual_ref) - Number(form._balance_inicial_ref)
+      balanceInicialFinal = Math.round((balanceActualDeseado - delta) * 100) / 100
     } else {
-      balanceInicialFinal = parseInt(form.balance_inicial || '0')
+      balanceInicialFinal = leer(form.balance_inicial)
       if (isNaN(balanceInicialFinal)) {
         setErrorForm('El saldo debe ser un número.')
         return
@@ -112,6 +116,7 @@ export default function Cuentas() {
       const datos = {
         nombre: form.nombre.trim(),
         tipo: form.tipo,
+        moneda: form.tipo === 'credito' ? 'COP' : form.moneda,
         balance_inicial: balanceInicialFinal,
         color_hex: form.color_hex,
         terminaciones: form.terminaciones,
@@ -135,7 +140,7 @@ export default function Cuentas() {
       const primero = (campo) => Array.isArray(detail?.[campo]) ? detail[campo][0] : null
       setErrorForm(
         (primero('nombre') && `Nombre: ${primero('nombre')}`)
-        || primero('dia_corte') || primero('dia_pago') || primero('cupo')
+        || primero('moneda') || primero('dia_corte') || primero('dia_pago') || primero('cupo')
         || primero('non_field_errors') || detail?.detail
         || 'Error al guardar. Revisa que el nombre no esté repetido.',
       )
@@ -185,12 +190,15 @@ export default function Cuentas() {
         <div className="fila-cuerpo">
           <p className="fila-titulo" style={{ fontWeight: 500 }}>{cuenta.nombre}</p>
           {resumen && <p className="fila-sub" style={{ color: COLOR_TONO[resumen.tono] }}>{resumen.texto}</p>}
+          {esExtranjera(cuenta.moneda) && (
+            <p className="fila-sub cifra">{cuenta.balance_cop != null ? `≈ ${formatCOP(cuenta.balance_cop)}` : cuenta.moneda}</p>
+          )}
         </div>
         <span className="cifra" style={{
           fontWeight: 600, fontSize: 16, flexShrink: 0,
           color: esDeuda(cuenta.tipo) && cuenta.balance_actual > 0 ? 'var(--gasto)' : 'var(--texto-primario)',
         }}>
-          {formatCOP(cuenta.balance_actual)}
+          {formatMoneda(cuenta.balance_actual, cuenta.moneda)}
         </span>
         <span className="fila-chevron"><Icono nombre="chevron-right" size={16} grosor={2.2} /></span>
       </button>
@@ -282,6 +290,26 @@ export default function Cuentas() {
           <p className="campo-ayuda">{AYUDA_TIPO_CUENTA[form.tipo]}</p>
         </div>
 
+        {/* Las tarjetas facturan en pesos; la moneda solo se elige al crear (después la fijan sus movimientos) */}
+        {!esTarjeta && (
+          <div className="campo">
+            <p className="label">Moneda</p>
+            {editandoId ? (
+              <p className="texto-cuerpo" style={{ padding: '0 4px' }}>
+                {MONEDAS.find(m => m.valor === form.moneda)?.etiqueta} · <span className="texto-nota">no se puede cambiar</span>
+              </p>
+            ) : (
+              <>
+                <Segmentado etiqueta="Moneda de la cuenta" opciones={MONEDAS} valor={form.moneda}
+                  onChange={moneda => setForm({ ...form, moneda })} />
+                {esExtranjera(form.moneda) && (
+                  <p className="campo-ayuda">Sus movimientos van en {form.moneda === 'USD' ? 'dólares' : 'euros'}; en Inicio la sumamos en pesos con la tasa del día.</p>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
         <div className="campo">
           <label className="label" htmlFor="cuenta-nombre">Nombre</label>
           <input
@@ -331,6 +359,7 @@ export default function Cuentas() {
             <label className="label" htmlFor="cuenta-balance">{esDeuda(form.tipo) ? 'Deuda actual' : 'Saldo actual'}</label>
             <CampoMonto
               id="cuenta-balance"
+              moneda={form.moneda}
               permitirNegativo={!esDeuda(form.tipo)}
               valor={form._balance_actual_editable}
               onChange={v => setForm({ ...form, _balance_actual_editable: v })}
@@ -342,6 +371,7 @@ export default function Cuentas() {
             <label className="label" htmlFor="cuenta-balance">{esDeuda(form.tipo) ? 'Lo que debes hoy' : 'Saldo actual'}</label>
             <CampoMonto
               id="cuenta-balance"
+              moneda={esTarjeta ? 'COP' : form.moneda}
               permitirNegativo={!esDeuda(form.tipo)}
               valor={form.balance_inicial}
               onChange={v => setForm({ ...form, balance_inicial: v })}

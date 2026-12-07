@@ -2,7 +2,7 @@
 from datetime import date, timedelta
 
 from django.db import IntegrityError, transaction as db_transaction
-from django.db.models import BigIntegerField, Exists, OuterRef, Q, Subquery, Sum
+from django.db.models import BigIntegerField, DecimalField, Exists, OuterRef, Q, Subquery, Sum
 from django.db.models.functions import Coalesce, TruncMonth
 from django.utils import timezone
 from rest_framework import viewsets, status
@@ -26,7 +26,7 @@ from webauthn import (
 from webauthn.helpers import bytes_to_base64url
 from webauthn.helpers.structs import PublicKeyCredentialDescriptor
 
-from . import notificaciones, semana
+from . import monedas, notificaciones, semana
 from .seguridad import error_email, error_usuario
 from .tarjetas import estados_tarjetas
 from .ingesta import (
@@ -72,21 +72,38 @@ def sumas_por_tipo(qs):
 
 
 def cuentas_con_saldo(usuario):
-    """Cuentas activas con entradas y salidas anotadas: el saldo de todas en una sola consulta."""
-    def total(campo):
+    """
+    Cuentas activas con entradas y salidas anotadas: el saldo de todas en una sola consulta.
+    En pesos (`monto`) y en la moneda extranjera (`monto_moneda`), para las cuentas en USD/EUR.
+    """
+    def total(campo, suma='monto', tipo=BigIntegerField()):
         return Coalesce(
             Subquery(
                 Transaccion.objects.filter(**{campo: OuterRef('pk')})
-                .order_by().values(campo).annotate(t=Sum('monto')).values('t'),
-                output_field=BigIntegerField(),
+                .order_by().values(campo).annotate(t=Sum(suma)).values('t'),
+                output_field=tipo,
             ),
             0,
+            output_field=tipo,
         )
 
+    decimal = DecimalField(max_digits=18, decimal_places=2)
     return Cuenta.objects.filter(usuario=usuario, activa=True).annotate(
         total_entradas=total('cuenta_destino'),
         total_salidas=total('cuenta_origen'),
+        total_entradas_moneda=total('cuenta_destino', 'monto_moneda', decimal),
+        total_salidas_moneda=total('cuenta_origen', 'monto_moneda', decimal),
     )
+
+
+def tasas_para(cuentas):
+    """Solo se consultan las tasas si hay alguna cuenta en otra moneda."""
+    if not any(c.moneda != 'COP' for c in cuentas):
+        return {}
+    try:
+        return monedas.tasas()
+    except monedas.SinTasa:
+        return {}
 
 
 class CuentaViewSet(viewsets.ModelViewSet):
@@ -103,6 +120,7 @@ class CuentaViewSet(viewsets.ModelViewSet):
         contexto = {
             **self.get_serializer_context(),
             'estados_tarjeta': estados_tarjetas(cuentas, timezone.localdate()),
+            'tasas': tasas_para(cuentas),
         }
         return Response(CuentaSerializer(cuentas, many=True, context=contexto).data)
 
@@ -360,12 +378,24 @@ class TransaccionRecurrenteViewSet(viewsets.ModelViewSet):
             try:
                 # La restricción única (recurrente, fecha) impide duplicados si la app
                 # se abre en dos dispositivos al mismo tiempo.
+                # El monto de la plantilla va en la moneda de su cuenta principal
+                principal = rec.cuenta_origen or rec.cuenta_destino
+                extranjera = bool(principal and principal.moneda != 'COP')
+                try:
+                    montos = monedas.completar_montos(
+                        rec.cuenta_origen, rec.cuenta_destino,
+                        monto=None if extranjera else rec.monto,
+                        monto_moneda=rec.monto if extranjera else None,
+                        moneda=principal.moneda if principal else None,
+                    )
+                except (ValueError, monedas.SinTasa):
+                    continue   # sin tasa hoy: se intenta en la próxima apertura
                 with db_transaction.atomic():
                     transaccion = Transaccion.objects.create(
                         usuario=request.user,
                         recurrente=rec,
                         nombre=rec.nombre,
-                        monto=rec.monto,
+                        **montos,
                         tipo=rec.tipo,
                         fecha=hoy,
                         cuenta_origen=rec.cuenta_origen,
@@ -910,3 +940,15 @@ class SemanaView(APIView):
         hoy = timezone.localdate()
         semana.revisar_tope(request.user, hoy)
         return Response(semana.estado_semana(request.user, hoy))
+
+
+class TasasView(APIView):
+    """Pesos por dólar y por euro, con la hora de la última actualización."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        try:
+            return Response(monedas.info_tasas())
+        except monedas.SinTasa:
+            return Response({'error': 'No hay tasa de cambio disponible ahora. Intenta en un momento.'},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)

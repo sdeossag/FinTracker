@@ -18,6 +18,7 @@ import requests
 from django.db import IntegrityError, transaction as db_transaction
 from django.utils import timezone
 
+from . import monedas
 from .models import Categoria, Cuenta, MensajeBanco, Transaccion, TransaccionCategoria
 
 log = logging.getLogger(__name__)
@@ -385,7 +386,28 @@ def categoria_con_ia(usuario, nombre, tipo):
 def plan_de_registro(usuario, datos, cuentas, pista_billetera, hoy):
     """
     Traduce lo entendido a una transacción. Devuelve (campos, motivo_si_falta_algo).
+    Una compra en dólares o euros se pasa a pesos con la tasa de hoy (o se guarda en
+    dólares, si la cuenta es en dólares).
     """
+    campos, motivo = plan_en_pesos(usuario, datos, cuentas, pista_billetera, hoy)
+    if not campos:
+        return None, motivo
+    moneda = datos.get('moneda') or 'COP'
+    try:
+        campos.update(monedas.completar_montos(
+            campos.get('cuenta_origen'), campos.get('cuenta_destino'),
+            monto=campos['monto'] if moneda == 'COP' else None,
+            moneda=moneda,
+            monto_moneda=datos.get('monto_original') if moneda != 'COP' else None,
+        ))
+    except monedas.SinTasa:
+        return None, f'Fue en {moneda} {datos.get("monto_original")} y no hay tasa de cambio ahora: regístralo a mano.'
+    except ValueError as e:
+        return None, str(e)
+    return campos, ''
+
+
+def plan_en_pesos(usuario, datos, cuentas, pista_billetera, hoy):
     ident = datos.get('digitos') or pista_billetera or ''
     cuenta = buscar_cuenta(cuentas, ident)
     fecha = leer_fecha(datos.get('fecha_texto'), hoy) or hoy
@@ -396,11 +418,6 @@ def plan_de_registro(usuario, datos, cuentas, pista_billetera, hoy):
         if not ident:
             return None, 'El SMS no dice de qué cuenta salió la plata.'
         return None, f'No sé a qué cuenta corresponde {etiqueta}.'
-
-    moneda = datos.get('moneda') or 'COP'
-    if moneda != 'COP':
-        return None, (f'Fue en {moneda} {datos.get("monto_original")}: regístralo a mano con el valor '
-                      'en pesos que te cobró el banco.')
 
     clase = datos['clase']
     if clase == 'retiro':
@@ -603,6 +620,8 @@ def resumen_para_atajo(msg):
     if msg.estado == 'registrado' and msg.transaccion:
         t = msg.transaccion
         monto = f'${t.monto:,.0f}'.replace(',', '.')
+        if t.moneda != 'COP' and t.monto_moneda:
+            monto += f' ({t.moneda} {t.monto_moneda})'
         return f'Registrado: {monto} · {t.nombre}'
     if msg.estado == 'descartado':
         # Mostrar lo que llegó: si no es el SMS, el problema está en la variable del atajo

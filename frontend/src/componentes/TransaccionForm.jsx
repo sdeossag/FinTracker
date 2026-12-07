@@ -5,9 +5,10 @@ import { Fragment } from 'react'
 import { Link } from 'react-router-dom'
 import Icono from './Icono'
 import { CampoMonto, Segmentado } from './Controles'
-import { COLOR_TIPO, TIPOS_TRANSACCION, conTipo, usaDestino, usaOrigen } from '../utils/transaccion'
+import { COLOR_TIPO, TIPOS_TRANSACCION, casoMoneda, conTipo, monedaDelMonto, usaDestino, usaOrigen } from '../utils/transaccion'
 import { esDeuda } from '../utils/cuentas'
 import { formatCOP } from '../utils/formato'
+import { MONEDAS, NOMBRE_MONEDA, aPesos, esExtranjera, formatMoneda, useTasas } from '../utils/moneda'
 
 // [origen, destino] según el tipo
 const ETIQUETA_CUENTA = {
@@ -33,6 +34,20 @@ export default function TransaccionForm({
   const categoriasTipo = categorias.filter(c => c.tipo === form.tipo)
   const color = COLOR_TIPO[form.tipo]
 
+  // Moneda: la de la cuenta, o la que elijas para una compra en el exterior con cuenta en pesos
+  const caso = casoMoneda(form, cuentas)
+  const monedaMonto = monedaDelMonto(caso)
+  const tasas = useTasas()?.tasas
+  const pesosEstimados = esExtranjera(monedaMonto) && form.monto && tasas ? aPesos(form.monto, monedaMonto, tasas) : 0
+  // Gasto o ingreso en una cuenta en pesos: se puede escribir en otra moneda
+  const eligeMoneda = caso.tipo === 'pesos' && (form.tipo === 'gasto' || form.tipo === 'ingreso')
+  // Entre pesos y otra moneda: lo que llega, sugerido con la tasa de hoy
+  const sugeridoLlega = caso.tipo === 'mixta' && form.monto && tasas
+    ? (caso.llega === 'COP'
+      ? Math.round(Number(form.monto) * tasas[caso.moneda])
+      : Math.round((Number(form.monto) / tasas[caso.moneda]) * 100) / 100)
+    : null
+
   const toggleCategoria = (id) => onCambio({
     categorias: form.categorias.includes(id)
       ? form.categorias.filter(c => c !== id)
@@ -51,7 +66,8 @@ export default function TransaccionForm({
     if (!c) return null
     if (campo === 'cuenta_origen' && form.tipo === 'gasto' && c.tipo === 'credito') {
       const n = Number(form.cuotas) || 1
-      const cuota = n > 1 && form.monto ? Math.round(parseInt(form.monto) / n) : 0
+      const enPesos = esExtranjera(monedaMonto) ? pesosEstimados : parseInt(form.monto)
+      const cuota = n > 1 && enPesos ? Math.round(enPesos / n) : 0
       return n > 1
         ? `${n} cuotas${cuota ? ` de ${formatCOP(cuota)}` : ''}: cada mes se cobra una. Cuando la pagues, registra una transferencia.`
         : 'Queda como deuda en la tarjeta. Cuando la pagues, registra una transferencia.'
@@ -92,7 +108,8 @@ export default function TransaccionForm({
 
   const conTarjeta = form.tipo === 'gasto' && cuentaDe('cuenta_origen')?.tipo === 'credito'
   const cuotas = Number(form.cuotas) || 1
-  const valorCuota = cuotas > 1 && form.monto ? Math.round(parseInt(form.monto) / cuotas) : 0
+  const montoPesos = esExtranjera(monedaMonto) ? pesosEstimados : parseInt(form.monto)
+  const valorCuota = cuotas > 1 && montoPesos ? Math.round(montoPesos / cuotas) : 0
 
   const camposCuenta = [
     usaOrigen(form.tipo) && ['cuenta_origen', ETIQUETA_CUENTA[form.tipo][0]],
@@ -119,19 +136,65 @@ export default function TransaccionForm({
 
       {/* Monto: el protagonista de la pantalla */}
       <div style={{ padding: '26px 0 24px', textAlign: 'center' }}>
-        <label htmlFor="monto" className="sr-only">Monto en pesos</label>
+        <label htmlFor="monto" className="sr-only">Monto en {NOMBRE_MONEDA[monedaMonto]}</label>
         <CampoMonto
           id="monto"
           grande
+          moneda={monedaMonto}
           color={form.monto ? color : undefined}
           valor={form.monto}
           onChange={(monto) => onCambio({ monto })}
           invalido={!!errores.monto}
           autoFocus={autoFocusMonto}
-          aria-describedby={errores.monto ? 'monto-error' : undefined}
+          aria-describedby={errores.monto ? 'monto-error' : 'monto-ayuda'}
         />
         {errores.monto && <p id="monto-error" className="campo-error" style={{ textAlign: 'center' }}>{errores.monto}</p>}
+
+        <div id="monto-ayuda" className="monto-pie">
+          {eligeMoneda && (
+            <label className="moneda-pildora">
+              <span>{form.moneda || 'COP'}</span>
+              <Icono nombre="chevron-down" size={12} grosor={2.6} />
+              <select
+                className="selector-oculto"
+                value={form.moneda || 'COP'}
+                onChange={e => onCambio({ moneda: e.target.value })}
+                aria-label="Moneda del monto"
+              >
+                {MONEDAS.map(m => <option key={m.valor} value={m.valor}>{m.valor === 'COP' ? 'Pesos (COP)' : `${m.valor === 'USD' ? 'Dólares' : 'Euros'} (${m.valor})`}</option>)}
+              </select>
+            </label>
+          )}
+          {pesosEstimados > 0 && caso.tipo !== 'mixta' && (
+            <span className="texto-nota cifra">≈ {formatCOP(pesosEstimados)} · 1 {monedaMonto} = {formatCOP(tasas[monedaMonto])}</span>
+          )}
+        </div>
       </div>
+
+      {/* De pesos a dólares (o al revés): cuánto llegó, en la moneda de la otra cuenta */}
+      {caso.tipo === 'mixta' && (
+        <>
+          <div className="lista-grupo">
+            <label className="fila-campo" htmlFor="monto_llega">
+              <span className="fila-campo-label">Llega a {caso.destino?.nombre}</span>
+              <CampoMonto
+                id="monto_llega"
+                moneda={caso.llega}
+                valor={form.monto_llega}
+                onChange={(monto_llega) => onCambio({ monto_llega })}
+                className="campo-inline cifra"
+                style={{ textAlign: 'right', fontWeight: 600 }}
+                placeholder={sugeridoLlega ? formatMoneda(sugeridoLlega, caso.llega) : undefined}
+              />
+            </label>
+          </div>
+          <p className="campo-ayuda form-avisos" style={{ margin: '8px 16px 22px' }}>
+            {tasas
+              ? `Con el ${caso.moneda === 'USD' ? 'dólar' : 'euro'} a ${formatCOP(tasas[caso.moneda])}. Si tu banco usó otra tasa, escribe lo que llegó.`
+              : 'Escribe lo que llegó a la otra cuenta.'}
+          </p>
+        </>
+      )}
 
       {!cargando && cuentas.length === 0 && (
         <div className="card" style={{ padding: '14px 16px', marginBottom: 18, display: 'flex', gap: 12, alignItems: 'center' }}>

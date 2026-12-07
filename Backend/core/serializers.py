@@ -4,6 +4,9 @@ import re
 from django.utils import timezone
 from rest_framework import serializers
 
+from decimal import Decimal
+
+from . import monedas
 from .tarjetas import estados_tarjetas
 from .models import (
     Cuenta, Categoria, MensajeBanco, Transaccion, TransaccionCategoria, TransaccionRecurrente, UserCredential,
@@ -68,12 +71,14 @@ class CuentaSerializer(serializers.ModelSerializer):
     balance_actual = serializers.ReadOnlyField()
     # Solo tarjetas: corte, fecha límite, cuánto pagar. La vista lo calcula en lote.
     estado_tarjeta = serializers.SerializerMethodField()
+    # El saldo en pesos con la tasa de hoy (igual a balance_actual en cuentas COP)
+    balance_cop = serializers.SerializerMethodField()
 
     class Meta:
         model = Cuenta
         fields = [
-            'id', 'nombre', 'tipo', 'balance_inicial',
-            'balance_actual', 'color_hex', 'activa', 'creada_en',
+            'id', 'nombre', 'tipo', 'moneda', 'balance_inicial',
+            'balance_actual', 'balance_cop', 'color_hex', 'activa', 'creada_en',
             'cupo', 'dia_corte', 'dia_pago', 'estado_tarjeta', 'terminaciones',
         ]
         read_only_fields = ['creada_en']
@@ -88,6 +93,19 @@ class CuentaSerializer(serializers.ModelSerializer):
         if estados is None:
             estados = estados_tarjetas([cuenta], timezone.localdate())
         return estados.get(cuenta.id)
+
+    def get_balance_cop(self, cuenta):
+        saldo = cuenta.balance_actual
+        if cuenta.moneda == 'COP':
+            return saldo
+        tasas = self.context.get('tasas')
+        if tasas is None:
+            try:
+                tasas = monedas.tasas()
+            except monedas.SinTasa:
+                tasas = {}
+        tasa = tasas.get(cuenta.moneda)
+        return monedas.pesos(Decimal(saldo) * tasa) if tasa else None
 
     def validate_terminaciones(self, valor):
         """'*8174, 5284 · Nequi' → '8174 5284 nequi' (últimos 4 dígitos o una palabra)."""
@@ -104,6 +122,15 @@ class CuentaSerializer(serializers.ModelSerializer):
 
     def validate(self, data):
         tipo = data.get('tipo', getattr(self.instance, 'tipo', 'activo'))
+        moneda = data.get('moneda', getattr(self.instance, 'moneda', 'COP'))
+        if tipo == 'credito' and moneda != 'COP':
+            raise serializers.ValidationError({'moneda': 'Las tarjetas de crédito van en pesos: tu banco te factura en COP.'})
+        # Cambiar la moneda con movimientos dañaría el saldo: solo mientras está vacía
+        if self.instance and moneda != self.instance.moneda and (
+                self.instance.transacciones_origen.exists() or self.instance.transacciones_destino.exists()):
+            raise serializers.ValidationError({'moneda': 'Esta cuenta ya tiene movimientos: su moneda no se puede cambiar.'})
+        if moneda == 'COP' and data.get('balance_inicial') is not None:
+            data['balance_inicial'] = Decimal(monedas.pesos(data['balance_inicial']))
         if tipo == 'credito':
             for campo, nombre in (('dia_corte', 'día de corte'), ('dia_pago', 'día de pago')):
                 if data.get(campo, getattr(self.instance, campo, None)) is None:
@@ -177,18 +204,25 @@ class TransaccionSerializer(SoloDelUsuarioMixin, serializers.ModelSerializer):
         read_only=True,
         default=None,
     )
+    # Moneda en que se escribió el monto; si no viene, la de la cuenta
+    moneda = serializers.ChoiceField(choices=['COP', 'USD', 'EUR'], required=False)
+    monto_moneda = serializers.DecimalField(max_digits=16, decimal_places=2, required=False, allow_null=True,
+                                            min_value=Decimal('0.01'))
+    cuenta_origen_moneda = serializers.CharField(source='cuenta_origen.moneda', read_only=True, default=None)
+    cuenta_destino_moneda = serializers.CharField(source='cuenta_destino.moneda', read_only=True, default=None)
 
     class Meta:
         model = Transaccion
         fields = [
-            'id', 'nombre', 'monto', 'fecha', 'tipo',
+            'id', 'nombre', 'monto', 'moneda', 'monto_moneda', 'tasa', 'fecha', 'tipo',
+            'cuenta_origen_moneda', 'cuenta_destino_moneda',
             'cuenta_origen', 'cuenta_destino',
             'cuenta_origen_nombre', 'cuenta_destino_nombre', 'cuenta_destino_tipo',
             'categorias', 'categorias_ids', 'origen', 'mensaje_banco', 'cuotas',
             'notas', 'creada_en',
         ]
-        read_only_fields = ['creada_en']
-        extra_kwargs = {'cuotas': {'min_value': 1, 'max_value': 48}}
+        read_only_fields = ['creada_en', 'tasa']
+        extra_kwargs = {'cuotas': {'min_value': 1, 'max_value': 48}, 'monto': {'required': False, 'min_value': 1}}
 
     def validate(self, data):
         # En un PATCH, lo que no viene se toma de la transacción guardada
@@ -210,6 +244,26 @@ class TransaccionSerializer(SoloDelUsuarioMixin, serializers.ModelSerializer):
         if tipo != 'gasto' or not cuenta_origen or cuenta_origen.tipo != 'credito':
             if 'cuotas' in data or (self.instance and self.instance.cuotas != 1):
                 data['cuotas'] = 1
+
+        # Pesos y moneda extranjera. Al editar sin tocar la moneda se conserva la tasa original,
+        # para que corregir el nombre no cambie lo que vale el movimiento en pesos.
+        i = self.instance
+        moneda = data.get('moneda', i.moneda if i else None)
+        monto_moneda = data['monto_moneda'] if 'monto_moneda' in data else (i.monto_moneda if i else None)
+        monto = data.get('monto', i.monto if i else None)
+        misma = bool(i and i.tasa and moneda == i.moneda and 'monto' not in data
+                     and cuenta_origen == i.cuenta_origen and cuenta_destino == i.cuenta_destino)
+        if i and i.moneda != 'COP' and 'monto_moneda' in data and 'monto' not in data:
+            monto = None   # cambió el monto en la otra moneda: los pesos se recalculan
+        try:
+            data.update(monedas.completar_montos(
+                cuenta_origen, cuenta_destino, monto=monto, moneda=moneda, monto_moneda=monto_moneda,
+                tasa_fija=i.tasa if misma else None,
+            ))
+        except ValueError as e:
+            raise serializers.ValidationError(str(e))
+        except monedas.SinTasa:
+            raise serializers.ValidationError('No hay tasa de cambio disponible ahora. Intenta en un momento.')
         return data
 
     def create(self, validated_data):

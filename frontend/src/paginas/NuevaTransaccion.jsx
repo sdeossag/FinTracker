@@ -5,10 +5,11 @@ import { toast } from 'sonner'
 import api, { ensureArray } from '../api'
 import Pagina from '../componentes/Pagina'
 import TransaccionForm from '../componentes/TransaccionForm'
-import { TIPOS_TRANSACCION, validarTransaccion } from '../utils/transaccion'
+import { TIPOS_TRANSACCION, casoMoneda, monedaDelMonto, payloadMontos, validarTransaccion } from '../utils/transaccion'
+import { formatMoneda } from '../utils/moneda'
 import { AvisoError } from '../componentes/Controles'
 import { ConfirmarSheet } from '../componentes/Sheet'
-import { fechaLocalISO, formatCOP, vibrar } from '../utils/formato'
+import { fechaLocalISO, vibrar } from '../utils/formato'
 
 // Acepta datos precargados por la URL, p. ej. el botón "Pagar" de una tarjeta:
 // /nueva?tipo=transferencia&destino=7&monto=180000&nombre=Pago%20Visa
@@ -25,6 +26,8 @@ const formInicial = (params) => {
     categorias: [],
     notas: '',
     cuotas: 1,
+    moneda: 'COP',
+    monto_llega: '',
   }
 }
 
@@ -88,8 +91,10 @@ export default function NuevaTransaccion() {
     })
   }
 
+  const caso = casoMoneda(form, cuentas)
+
   const guardar = async () => {
-    const e = validarTransaccion(form)
+    const e = validarTransaccion(form, caso)
     setErrores(e)
     if (Object.keys(e).length) {
       document.getElementById(Object.keys(e)[0])?.focus()
@@ -99,8 +104,11 @@ export default function NuevaTransaccion() {
     setGuardando(true)
     try {
       await api.post('/transacciones/', {
-        ...form,
-        monto: parseInt(form.monto),
+        nombre: form.nombre,
+        tipo: form.tipo,
+        fecha: form.fecha,
+        notas: form.notas,
+        ...payloadMontos(form, caso),
         cuenta_origen: form.cuenta_origen || null,
         cuenta_destino: form.cuenta_destino || null,
         categorias_ids: form.categorias,
@@ -109,13 +117,15 @@ export default function NuevaTransaccion() {
         ...(params.get('mensaje') ? { mensaje_banco: Number(params.get('mensaje')) } : {}),
       })
       vibrar()
-      toast.success('Transacción registrada', { description: `${form.nombre.trim()} · ${formatCOP(form.monto)}` })
+      toast.success('Transacción registrada', { description: `${form.nombre.trim()} · ${formatMoneda(form.monto, monedaDelMonto(caso))}` })
       // Desde el botón Pagar se vuelve a la tarjeta; si no, al historial
       if (volverAtras && window.history.state?.idx > 0) navigate(-1)
       else navigate('/transacciones')
     } catch (err) {
       console.error('Error guardando transacción:', err)
-      setErrorServidor('No se pudo guardar. Revisa tu conexión e intenta de nuevo.')
+      const d = err.response?.data
+      setErrorServidor((Array.isArray(d?.non_field_errors) && d.non_field_errors[0])
+        || 'No se pudo guardar. Revisa tu conexión e intenta de nuevo.')
     } finally {
       setGuardando(false)
     }
