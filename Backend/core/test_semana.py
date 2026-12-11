@@ -124,3 +124,37 @@ class AvisosSemanaTests(Base):
         self.assertEqual(clave, 'semana:2026-10-12')
         self.assertIn('te sobraron $20.000', cuerpo)
         self.assertIsNone(resumen_semana_pasada(self.ana, HOY))   # solo los lunes
+
+
+class DesgloseTests(Base):
+    def test_gastos_de_cada_dia_con_los_fijos_en_gris(self):
+        self.gasto(50_000, LUNES, self.comida)
+        self.gasto(900_000, LUNES, self.arriendo)
+        self.gasto(1_200_000, HOY, cuenta=self.visa, cuotas=12)
+        e = estado_semana(self.ana, HOY)
+        lunes = e['gastos_por_dia'][0]
+        self.assertEqual([(g['monto'], g['en_tope']) for g in lunes], [(50_000, True), (900_000, False)])
+        self.assertEqual(lunes[0]['categoria'], 'Comida')
+        jueves = e['gastos_por_dia'][3][0]
+        self.assertEqual((jueves['monto'], jueves['monto_total'], jueves['cuotas']), (100_000, 1_200_000, 12))
+        self.assertEqual(e['gastado'], 150_000)   # el arriendo se ve, pero no suma
+
+    def test_otra_semana(self):
+        self.gasto(70_000, date(2026, 10, 14))
+        r = self.api.get('/api/semana/', {'fecha': '2026-10-14'})
+        self.assertEqual((r.data['inicio'], r.data['gastado'], r.data['actual']), ('2026-10-12', 70_000, False))
+        self.assertEqual(r.data['dia'], 7)   # ya pasó entera
+
+    def test_semanas_del_mes(self):
+        from .semana import semanas_del_mes
+        self.gasto(100_000, date(2026, 9, 29))   # semana que empieza en septiembre
+        self.gasto(250_000, date(2026, 10, 14))
+        r = semanas_del_mes(self.ana, HOY, 2026, 10)
+        inicios = [w['inicio'] for w in r['semanas']]
+        self.assertEqual(inicios, ['2026-09-28', '2026-10-05', '2026-10-12', '2026-10-19', '2026-10-26'])
+        self.assertEqual(r['semanas'][0]['gastado'], 100_000)
+        self.assertEqual(r['semanas'][2]['estado'], 'cerca')
+        self.assertTrue(r['semanas'][3]['actual'])
+        self.assertTrue(r['semanas'][4]['futura'])
+        self.assertEqual(r['promedio'], round(350_000 / 4))
+        self.assertEqual(self.api.get('/api/semana/mes/', {'mes': '2026-10'}).status_code, 200)

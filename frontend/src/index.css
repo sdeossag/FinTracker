@@ -629,6 +629,25 @@ select.input {
   transition: transform 600ms var(--ease-out), background-color 200ms ease;
 }
 
+/* ── Gráficas: semanas del mes ───────────────── */
+.semanas-mes { display: flex; flex-direction: column; }
+.semana-fila {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-height: 52px;
+  padding: 10px 4px;
+  text-align: left;
+  border-radius: 12px;
+  transition: transform 140ms var(--ease-out), background-color 160ms ease;
+}
+.semana-fila + .semana-fila { border-top: 0.5px solid var(--separador); border-radius: 0; }
+.semana-fila:active:not(:disabled) { transform: scale(0.985); }
+.semana-fila[data-futura] { opacity: 0.4; }
+.semana-fila-cabeza { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+@media (prefers-reduced-motion: reduce) { .semana-fila:active:not(:disabled) { transform: none; } }
+
 /* ── Moneda bajo el monto ────────────────────── */
 .monto-pie {
   display: flex;
@@ -683,6 +702,16 @@ select.input {
   margin-top: 16px;
 }
 .semana-dia { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+/* En el detalle las barras son un selector de día: área táctil alta y respuesta al toque */
+button.semana-dia {
+  min-height: 64px;
+  padding: 4px 0;
+  border-radius: 10px;
+  transition: transform 140ms var(--ease-out);
+}
+button.semana-dia:active { transform: scale(0.94); }
+button.semana-dia[aria-selected="true"] .semana-dia-letra { color: var(--texto-primario); }
+@media (prefers-reduced-motion: reduce) { button.semana-dia:active { transform: none; } }
 .semana-dia-pista {
   width: 100%;
   max-width: 26px;

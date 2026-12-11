@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import api from '../api'
 import Pagina from '../componentes/Pagina'
 import Icono from '../componentes/Icono'
+import SemanasMes from '../componentes/SemanasMes'
 import { EstadoVacio, Segmentado } from '../componentes/Controles'
 import { formatCOP, formatCorto } from '../utils/formato'
 import './Graficas.css'
@@ -319,6 +320,8 @@ export default function Graficas() {
               />
             </div>
           </section>
+
+          {periodo === 'mes' && <SemanasMes />}
 
           {mensual && mensual.length > 1 && (
             <section className="card" style={{ padding: 16 }}>

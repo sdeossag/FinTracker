@@ -15,7 +15,7 @@ from decimal import ROUND_HALF_UP, Decimal
 import requests
 from django.utils import timezone
 
-from .models import TasaCambio
+from .models import TasaCambio, TasaDiaria
 
 log = logging.getLogger(__name__)
 
@@ -62,9 +62,11 @@ def tasas(forzar=False):
         if nuevas:
             ahora = timezone.now()
             for moneda, cop in nuevas.items():
+                cop = cop.quantize(Decimal('0.0001'))
                 guardadas[moneda], _ = TasaCambio.objects.update_or_create(
-                    moneda=moneda, defaults={'cop': cop.quantize(Decimal('0.0001')), 'actualizada': ahora,
-                                             'fuente': fuente})
+                    moneda=moneda, defaults={'cop': cop, 'actualizada': ahora, 'fuente': fuente})
+                # La última del día queda como la tasa de ese día
+                TasaDiaria.objects.update_or_create(moneda=moneda, fecha=timezone.localdate(), defaults={'cop': cop})
     if len(guardadas) < len(EXTRANJERAS):
         raise SinTasa()
     return {m: t.cop for m, t in guardadas.items()}
@@ -74,8 +76,15 @@ def info_tasas():
     """Para la app: las tasas, cuándo se actualizaron y de dónde salieron."""
     valores = tasas()
     filas = TasaCambio.objects.filter(moneda__in=EXTRANJERAS)
+    # Variación: contra el último día anterior a hoy que tenga tasa guardada
+    hoy = timezone.localdate()
+    variacion = {}
+    for m, v in valores.items():
+        antes = TasaDiaria.objects.filter(moneda=m, fecha__lt=hoy).values_list('cop', flat=True).first()
+        variacion[m] = float(v - antes) if antes is not None else None
     return {
         'tasas': {m: float(v) for m, v in valores.items()},
+        'variacion': variacion,
         'actualizada': max(f.actualizada for f in filas).isoformat(),
         'fuente': next((f.fuente for f in filas), ''),
     }

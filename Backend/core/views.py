@@ -923,7 +923,14 @@ class SemanaView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        return Response(semana.estado_semana(request.user, timezone.localdate()))
+        # ?fecha=2026-11-12: la semana que contiene ese día (para el detalle desde Gráficas)
+        fecha = None
+        if request.query_params.get('fecha'):
+            try:
+                fecha = date.fromisoformat(request.query_params['fecha'])
+            except ValueError:
+                return Response({'error': 'Fecha inválida.'}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(semana.estado_semana(request.user, timezone.localdate(), fecha))
 
     def patch(self, request):
         tope = request.data.get('tope')
@@ -952,3 +959,17 @@ class TasasView(APIView):
         except monedas.SinTasa:
             return Response({'error': 'No hay tasa de cambio disponible ahora. Intenta en un momento.'},
                             status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+
+class SemanasMesView(APIView):
+    """GET ?mes=2026-11: cada semana del mes frente al tope semanal (para Gráficas)."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        hoy = timezone.localdate()
+        try:
+            anio, mes = (int(x) for x in request.query_params.get('mes', f'{hoy.year}-{hoy.month}').split('-'))
+            date(anio, mes, 1)
+        except ValueError:
+            return Response({'error': 'Mes inválido.'}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(semana.semanas_del_mes(request.user, hoy, anio, mes))

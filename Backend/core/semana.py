@@ -5,7 +5,7 @@
 # — Una compra a cuotas pesa solo su cuota, no el total.
 # — Los gastos de categorías marcadas fuera del tope (arriendo, colegio…) no cuentan.
 # Lo que sobra no pasa a la semana siguiente: cada lunes arranca de cero.
-from datetime import timedelta
+from datetime import date, timedelta
 
 from django.db.models import Exists, F, OuterRef, Q, Sum
 
@@ -18,10 +18,13 @@ def inicio_semana(fecha):
     return fecha - timedelta(days=fecha.weekday())
 
 
+def _fuera_del_tope():
+    return Exists(TransaccionCategoria.objects.filter(transaccion=OuterRef('pk'), categoria__en_tope_semanal=False))
+
+
 def gastos_del_tope(usuario):
     """Los gastos que cuentan para el tope (sin filtrar fechas)."""
-    fuera = TransaccionCategoria.objects.filter(transaccion=OuterRef('pk'), categoria__en_tope_semanal=False)
-    return Transaccion.objects.filter(usuario=usuario, tipo='gasto').exclude(Exists(fuera))
+    return Transaccion.objects.filter(usuario=usuario, tipo='gasto').exclude(_fuera_del_tope())
 
 
 def gastado_entre(usuario, desde, hasta):
@@ -44,18 +47,43 @@ def redondear(n, paso=10_000):
     return int(round(n / paso) * paso)
 
 
-def estado_semana(usuario, hoy):
-    """Todo lo que muestran Inicio y Presupuesto, en 3 consultas."""
-    inicio = inicio_semana(hoy)
+def estado_semana(usuario, hoy, fecha=None):
+    """
+    Todo lo que muestran Inicio, Presupuesto y Gráficas, en 3 consultas.
+    `fecha`: cualquier día de otra semana (por defecto, la de hoy).
+    """
+    inicio = inicio_semana(fecha or hoy)
     fin = inicio + timedelta(days=7)
     tope = PerfilUsuario.objects.filter(usuario=usuario).values_list('tope_semanal', flat=True).first()
 
-    movimientos = list(
-        gastos_del_tope(usuario).filter(fecha__gte=inicio, fecha__lt=fin)
+    # Todos los gastos de la semana; los de categorías fijas se listan pero no suman
+    todos = list(
+        Transaccion.objects.filter(usuario=usuario, tipo='gasto', fecha__gte=inicio, fecha__lt=fin)
+        .annotate(fuera=_fuera_del_tope())
+        .select_related('cuenta_origen')
         .prefetch_related('transaccion_categorias__categoria')
+        .order_by('fecha', 'id')
     )
+    movimientos = [t for t in todos if not t.fuera]
     por_dia = [0] * 7
     por_categoria = {}
+    gastos_por_dia = [[] for _ in range(7)]
+    for t in todos:
+        tc = next(iter(t.transaccion_categorias.all()), None)
+        c = tc.categoria if tc else None
+        gastos_por_dia[(t.fecha - inicio).days].append({
+            'id': t.id,
+            'nombre': t.nombre,
+            'monto': t.monto // t.cuotas,      # lo que pesa en la semana
+            'monto_total': t.monto,
+            'cuotas': t.cuotas,
+            'moneda': t.moneda,
+            'monto_moneda': t.monto_moneda,
+            'categoria': c.nombre if c else None,
+            'color_hex': c.color_hex if c else None,
+            'cuenta': t.cuenta_origen.nombre if t.cuenta_origen else None,
+            'en_tope': not t.fuera,
+        })
     for t in movimientos:
         valor = t.monto // t.cuotas
         por_dia[(t.fecha - inicio).days] += valor
@@ -85,7 +113,10 @@ def estado_semana(usuario, hoy):
         'tope': tope,
         'inicio': inicio.isoformat(),
         'fin': (fin - timedelta(days=1)).isoformat(),
-        'dia': hoy.weekday(),                  # 0 = lunes
+        # Qué día de esa semana es hoy (0 = lunes); 7 si ya pasó entera, -1 si no ha empezado
+        'dia': (hoy - inicio).days if inicio <= hoy < fin else (7 if hoy >= fin else -1),
+        'actual': inicio <= hoy < fin,
+        'gastos_por_dia': gastos_por_dia,
         'gastado': gastado,
         'queda': (tope - gastado) if tope else None,
         'estado': situacion(gastado, tope),
@@ -152,3 +183,41 @@ def resumen_semana_pasada(usuario, hoy):
     else:
         cuerpo = f'Gastaste {pesos(gastado)} de {pesos(tope)} y te sobraron {pesos(tope - gastado)}. ¡Bien!'
     return f'semana:{inicio}', 'Así cerró tu semana', cuerpo
+
+
+def semanas_del_mes(usuario, hoy, anio, mes):
+    """
+    Las semanas (lunes a domingo, completas) que tocan el mes, con lo gastado frente al tope.
+    Completas para que cuadren con el tope y con lo que se vio cada semana en Inicio.
+    """
+    import calendar
+    primero = date(anio, mes, 1)
+    ultimo = date(anio, mes, calendar.monthrange(anio, mes)[1])
+    inicio, fin = inicio_semana(primero), inicio_semana(ultimo) + timedelta(days=7)
+    tope = PerfilUsuario.objects.filter(usuario=usuario).values_list('tope_semanal', flat=True).first()
+
+    n = (fin - inicio).days // 7
+    sumas = gastos_del_tope(usuario).filter(fecha__gte=inicio, fecha__lt=fin).aggregate(**{
+        f's{i}': Sum(F('monto') / F('cuotas'), filter=Q(
+            fecha__gte=inicio + timedelta(weeks=i), fecha__lt=inicio + timedelta(weeks=i + 1)))
+        for i in range(n)
+    })
+    semanas = []
+    for i in range(n):
+        a = inicio + timedelta(weeks=i)
+        gastado = sumas[f's{i}'] or 0
+        semanas.append({
+            'inicio': a.isoformat(),
+            'fin': (a + timedelta(days=6)).isoformat(),
+            'gastado': gastado,
+            'estado': situacion(gastado, tope),
+            'actual': a <= hoy < a + timedelta(days=7),
+            'futura': a > hoy,
+        })
+    pasadas = [w['gastado'] for w in semanas if not w['futura']]
+    return {
+        'tope': tope,
+        'mes': f'{anio}-{mes:02d}',
+        'semanas': semanas,
+        'promedio': round(sum(pasadas) / len(pasadas)) if pasadas else 0,
+    }

@@ -443,3 +443,14 @@ class TasaCambio(models.Model):
 
     def __str__(self):
         return f'1 {self.moneda} = {self.cop} COP'
+
+
+class TasaDiaria(models.Model):
+    """Una tasa por moneda y día: sirve para mostrar cuánto subió o bajó desde ayer."""
+    moneda = models.CharField(max_length=3)
+    fecha = models.DateField()
+    cop = models.DecimalField(max_digits=16, decimal_places=4)
+
+    class Meta:
+        unique_together = ['moneda', 'fecha']
+        ordering = ['-fecha']

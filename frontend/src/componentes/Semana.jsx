@@ -7,13 +7,15 @@ import api from '../api'
 import Sheet from './Sheet'
 import Icono from './Icono'
 import { AvisoError, CampoMonto } from './Controles'
-import { formatCOP, vibrar } from '../utils/formato'
+import { capitalizar, formatCOP, vibrar } from '../utils/formato'
+import { esExtranjera, formatMoneda } from '../utils/moneda'
 import { COLOR_ESTADO, rangoSemana } from '../utils/semana'
 
 const DIAS = ['L', 'M', 'M', 'J', 'V', 'S', 'D']
 const DIAS_LARGOS = ['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo']
 
 /* ── Tarjeta ────────────────────────────────────────── */
+// Tocar la tarjeta abre el detalle; tocar una barrita lo abre en ese día
 export function TarjetaSemana({ datos, onAbrir }) {
   const { tope, gastado, queda, estado, por_dia: porDia, dia } = datos
   const color = COLOR_ESTADO[estado]
@@ -24,7 +26,10 @@ export function TarjetaSemana({ datos, onAbrir }) {
     <button
       type="button"
       className="card semana-tarjeta"
-      onClick={onAbrir}
+      onClick={(e) => {
+        const d = e.target.closest?.('[data-dia]')?.dataset.dia
+        onAbrir(d !== undefined ? Number(d) : undefined)
+      }}
       aria-label={`Esta semana llevas ${formatCOP(gastado)} de ${formatCOP(tope)}. Ver detalle`}
     >
       <div className="semana-cabecera">
@@ -56,7 +61,8 @@ export function TarjetaSemana({ datos, onAbrir }) {
 }
 
 // Siete barras: lo que gastaste cada día. Hoy resaltado, los días que vienen apagados.
-function Dias({ porDia, hoy, color }) {
+// Con `onElegir` son un selector (en el detalle): el día elegido va con el color del estado.
+function Dias({ porDia, hoy, color, elegido, onElegir }) {
   const max = Math.max(...porDia, 1)
   // Crecen una sola vez al montar (no en cada recarga): el 0 inicial se cambia en el siguiente frame
   const [listo, setListo] = useState(false)
@@ -66,24 +72,37 @@ function Dias({ porDia, hoy, color }) {
   }, [])
 
   return (
-    <div className="semana-dias" role="img"
-      aria-label={porDia.map((v, i) => `${DIAS_LARGOS[i]}: ${formatCOP(v)}`).join(', ')}>
-      {porDia.map((v, i) => (
-        <div key={i} className="semana-dia" data-hoy={i === hoy || undefined} data-futuro={i > hoy || undefined}>
-          <div className="semana-dia-pista">
-            <div
-              className="semana-dia-barra"
-              style={{
-                // clip-path en vez de scaleY: la barra crece sin aplastar sus esquinas redondeadas
-                clipPath: `inset(${(1 - (listo ? Math.max(v / max, v ? 0.08 : 0) : 0)) * 100}% 0 0 0 round 6px)`,
-                background: i === hoy ? color : undefined,
-                transitionDelay: `${i * 30}ms`,
-              }}
-            />
-          </div>
-          <span className="semana-dia-letra">{DIAS[i]}</span>
-        </div>
-      ))}
+    <div
+      className="semana-dias"
+      role={onElegir ? 'tablist' : 'img'}
+      aria-label={onElegir ? 'Día de la semana' : porDia.map((v, i) => `${DIAS_LARGOS[i]}: ${formatCOP(v)}`).join(', ')}
+    >
+      {porDia.map((v, i) => {
+        const resaltado = onElegir ? i === elegido : i === hoy
+        const contenido = (
+          <>
+            <div className="semana-dia-pista">
+              <div
+                className="semana-dia-barra"
+                style={{
+                  // clip-path en vez de scaleY: la barra crece sin aplastar sus esquinas redondeadas
+                  clipPath: `inset(${(1 - (listo ? Math.max(v / max, v ? 0.08 : 0) : 0)) * 100}% 0 0 0 round 6px)`,
+                  background: resaltado ? color : undefined,
+                  transitionDelay: `${i * 30}ms`,
+                }}
+              />
+            </div>
+            <span className="semana-dia-letra">{DIAS[i]}</span>
+          </>
+        )
+        const props = { className: 'semana-dia', 'data-dia': i, 'data-hoy': resaltado || undefined, 'data-futuro': i > hoy || undefined }
+        return onElegir ? (
+          <button key={i} type="button" role="tab" aria-selected={i === elegido} {...props}
+            aria-label={`${capitalizar(DIAS_LARGOS[i])}: ${formatCOP(v)}`} onClick={() => onElegir(i)}>
+            {contenido}
+          </button>
+        ) : <div key={i} {...props}>{contenido}</div>
+      })}
     </div>
   )
 }
@@ -119,34 +138,51 @@ export function InvitacionTope({ onCrear }) {
 }
 
 /* ── Detalle de la semana ───────────────────────────── */
-export function DetalleSemanaSheet({ abierto, onCerrar, datos, onCambiarTope }) {
+// El día que se abre: el que tocaste, hoy, o (en una semana pasada) el de más gasto
+const diaInicial = (datos, pedido) => {
+  if (pedido != null) return pedido
+  if (datos.dia >= 0 && datos.dia <= 6) return datos.dia
+  const max = Math.max(...datos.por_dia)
+  return max > 0 ? datos.por_dia.indexOf(max) : 0
+}
+
+export function DetalleSemanaSheet({ abierto, onCerrar, datos, onCambiarTope, dia: diaPedido }) {
   const navigate = useNavigate()
+  const [dia, setDia] = useState(0)
+  // Cada vez que se abre, arranca en el día pedido
+  const [abiertoAntes, setAbiertoAntes] = useState(false)
+  if (abierto !== abiertoAntes) {
+    setAbiertoAntes(abierto)
+    if (abierto && datos) setDia(diaInicial(datos, diaPedido))
+  }
   if (!datos) return null
   const { tope, gastado, estado, por_categoria: categorias, semana_pasada: pasada } = datos
   const diferencia = gastado - pasada
+  const actual = datos.actual !== false
+  const color = COLOR_ESTADO[estado]
 
   return (
     <Sheet
       abierto={abierto}
       onCerrar={onCerrar}
-      titulo="Esta semana"
-      pie={
+      titulo={actual ? 'Esta semana' : `Semana del ${rangoSemana(datos)}`}
+      pie={actual && (
         <>
           <button className="btn-primario" onClick={() => { onCerrar(); navigate('/transacciones?semana=actual') }}>
             Ver movimientos de la semana
           </button>
-          <button className="btn-secundario" onClick={onCambiarTope}>Cambiar tope</button>
+          {onCambiarTope && <button className="btn-secundario" onClick={onCambiarTope}>Cambiar tope</button>}
         </>
-      }
+      )}
     >
       <p className="texto-nota" style={{ marginBottom: 2 }}>{rangoSemana(datos)}</p>
       <p style={{ marginBottom: 6 }}>
         <span className="cifra-hero" style={{ fontSize: 'clamp(1.9rem, 9vw, 2.4rem)', color: estado === 'pasado' ? 'var(--gasto)' : undefined }}>
           {formatCOP(gastado)}
         </span>
-        <span className="texto-nota cifra"> de {formatCOP(tope)}</span>
+        {tope && <span className="texto-nota cifra"> de {formatCOP(tope)}</span>}
       </p>
-      {pasada > 0 && (
+      {actual && pasada > 0 && (
         <p className="texto-nota" style={{ marginBottom: 22 }}>
           {diferencia <= 0
             ? `${formatCOP(-diferencia)} menos que la semana pasada`
@@ -154,7 +190,16 @@ export function DetalleSemanaSheet({ abierto, onCerrar, datos, onCambiarTope }) 
         </p>
       )}
 
-      <h3 className="seccion-label" style={{ marginTop: pasada > 0 ? 0 : 18 }}>En qué se fue</h3>
+      <div style={{ marginTop: actual && pasada > 0 ? 0 : 18, marginBottom: 14 }}>
+        <Dias porDia={datos.por_dia} hoy={datos.dia} color={color} elegido={dia} onElegir={(i) => { vibrar(5); setDia(i) }} />
+      </div>
+      <GastosDelDia
+        datos={datos}
+        dia={dia}
+        onEditar={(id) => { onCerrar(); navigate(`/editar/${id}`) }}
+      />
+
+      <h3 className="seccion-label" style={{ marginTop: 26 }}>En qué se fue</h3>
       {categorias.length === 0 ? (
         <p className="texto-nota" style={{ padding: '4px 4px 8px' }}>Todavía no hay gastos esta semana.</p>
       ) : (
@@ -179,6 +224,50 @@ export function DetalleSemanaSheet({ abierto, onCerrar, datos, onCambiarTope }) 
         Cuenta de lunes a domingo. Las compras a cuotas suman solo la cuota. Los gastos fijos los sacas en Presupuesto → Semana.
       </p>
     </Sheet>
+  )
+}
+
+// Los gastos de un día. Los de categorías fijas se ven en gris: están, pero no suman al tope.
+function GastosDelDia({ datos, dia, onEditar }) {
+  const gastos = datos.gastos_por_dia?.[dia] || []
+  const fecha = new Date(new Date(datos.inicio + 'T00:00:00').getTime() + dia * 86400000)
+  const titulo = fecha.toLocaleDateString('es-CO', { weekday: 'long', day: 'numeric', month: 'short' }).replace('.', '')
+  const futuro = datos.actual !== false && dia > datos.dia
+
+  return (
+    <section aria-live="polite">
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 8, padding: '0 4px' }}>
+        <h3 className="seccion-label" style={{ margin: 0, padding: 0 }}>{capitalizar(titulo)}</h3>
+        <span className="cifra texto-nota" style={{ fontWeight: 600 }}>{formatCOP(datos.por_dia[dia])}</span>
+      </div>
+      {gastos.length === 0 ? (
+        <p className="texto-nota" style={{ padding: '4px 4px 8px' }}>
+          {futuro ? 'Este día todavía no llega.' : 'Sin gastos este día.'}
+        </p>
+      ) : (
+        <div className="lista-grupo" style={{ background: 'var(--card-hover)' }}>
+          {gastos.map(g => (
+            <button key={g.id} type="button" className="fila" onClick={() => onEditar(g.id)}
+              style={{ minHeight: 56, opacity: g.en_tope ? 1 : 0.55 }}>
+              <span style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, background: g.color_hex || 'var(--texto-terciario)' }} />
+              <div className="fila-cuerpo">
+                <p className="fila-titulo" style={{ fontSize: 15 }}>{g.nombre}</p>
+                <p className="fila-sub">
+                  {[g.categoria, g.cuotas > 1 ? `cuota de ${g.cuotas} · total ${formatCOP(g.monto_total)}` : null,
+                    !g.en_tope ? 'no cuenta en el tope' : null].filter(Boolean).join(' · ') || g.cuenta}
+                </p>
+              </div>
+              <span style={{ textAlign: 'right', flexShrink: 0 }}>
+                <span className="cifra" style={{ display: 'block', fontWeight: 600 }}>{formatCOP(g.monto)}</span>
+                {esExtranjera(g.moneda) && g.monto_moneda && (
+                  <span className="texto-mini cifra" style={{ display: 'block' }}>{formatMoneda(g.monto_moneda, g.moneda)}</span>
+                )}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </section>
   )
 }
 

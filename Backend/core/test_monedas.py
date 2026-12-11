@@ -142,3 +142,20 @@ class CuentasEnDolaresTests(TestCase):
     def test_endpoint_de_tasas(self):
         r = self.api.get('/api/tasas/')
         self.assertEqual(r.data['tasas'], {'USD': 4000.0, 'EUR': 4500.0})
+
+
+class VariacionTests(TestCase):
+    def test_variacion_contra_ayer(self):
+        from .models import TasaDiaria
+        poner_tasas(usd=4010)
+        TasaDiaria.objects.create(moneda='USD', fecha=timezone.localdate() - timedelta(days=1), cop=4000)
+        info = monedas.info_tasas()
+        self.assertEqual(info['variacion'], {'USD': 10.0, 'EUR': None})
+
+    def test_al_refrescar_guarda_la_del_dia(self):
+        from .models import TasaDiaria
+        r = MagicMock()
+        r.json.return_value = {'rates': {'COP': 3500, 'EUR': 0.875}}
+        with patch('core.monedas.requests.get', return_value=r):
+            monedas.tasas()
+        self.assertEqual(TasaDiaria.objects.get(moneda='USD').cop, Decimal('3500'))

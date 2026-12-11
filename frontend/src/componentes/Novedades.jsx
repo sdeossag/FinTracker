@@ -12,6 +12,12 @@ import { hayNovedades, marcarNovedadesVistas } from '../utils/novedades'
 const HAY_ATAJO = !!import.meta.env.VITE_ATAJO_URL
 
 const NOVEDADES = [
+  { icono: 'calendario', color: '#FF9F0A', titulo: 'Tu semana, día por día',
+    texto: 'Toca una barrita de la semana en Inicio y ves qué gastaste ese día. Los gastos fijos salen en gris: están, pero no cuentan en el tope.' },
+  { icono: 'grafica', color: '#64D2FF', titulo: 'Semanas del mes',
+    texto: 'En Gráficas → Mes, cada semana frente a tu tope. Toca una para ver su detalle.' },
+  { icono: 'moneda', color: '#30D158', titulo: 'Tasas de cambio a un toque',
+    texto: 'El botón $ arriba en Inicio muestra el dólar y el euro de hoy, cuánto se movieron desde ayer y un convertidor.' },
   { icono: 'banco', color: '#30D158', titulo: 'Cuentas en dólares y euros',
     texto: 'Al crear una cuenta elige COP, USD o EUR. Sus movimientos van en esa moneda y en Inicio todo se suma en pesos con la tasa del día.' },
   { icono: 'transferencia', color: '#0A84FF', titulo: 'Cambiar de pesos a dólares',

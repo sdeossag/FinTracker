@@ -4,7 +4,7 @@
 // Al cambiar VERSION_NOVEDADES la hoja vuelve a abrirse una vez.
 import api from '../api'
 
-export const VERSION_NOVEDADES = '2026-12-monedas'
+export const VERSION_NOVEDADES = '2026-12-semanas-tasas'
 const CLAVE = 'ft_novedades_vistas'
 
 export const vistasEnEsteDispositivo = () => {

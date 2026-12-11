@@ -7,6 +7,7 @@ import Pagina from '../componentes/Pagina'
 import Icono from '../componentes/Icono'
 import { EstadoVacio } from '../componentes/Controles'
 import Marca from '../componentes/Marca'
+import TasasSheet from '../componentes/TasasSheet'
 import { DetalleSemanaSheet, InvitacionTope, TarjetaSemana, TopeSheet } from '../componentes/Semana'
 import { useSemana } from '../utils/semana'
 import { capitalizar, formatCOP } from '../utils/formato'
@@ -27,6 +28,8 @@ export default function Inicio() {
   const notif = useNotificaciones()
   const semana = useSemana()
   const [detalleSemana, setDetalleSemana] = useState(false)
+  const [diaSemana, setDiaSemana] = useState(undefined)
+  const [verTasas, setVerTasas] = useState(false)
   const [editandoTope, setEditandoTope] = useState(false)
 
   useEffect(() => {
@@ -106,6 +109,9 @@ export default function Inicio() {
           <Icono nombre={notifActivas ? 'campana' : 'campana-off'} size={18} />
         </button>
       )}
+      <button onClick={() => setVerTasas(true)} className="btn-icono" aria-label="Tasas de cambio">
+        <Icono nombre="moneda" size={18} />
+      </button>
       <button onClick={() => navigate('/configuracion')} className="btn-icono" aria-label="Configuración">
         <Icono nombre="ajustes" size={18} />
       </button>
@@ -188,7 +194,7 @@ export default function Inicio() {
 
           {/* ── Tope de la semana ── */}
           {semana.datos?.tope
-            ? <TarjetaSemana datos={semana.datos} onAbrir={() => setDetalleSemana(true)} />
+            ? <TarjetaSemana datos={semana.datos} onAbrir={(dia) => { setDiaSemana(dia); setDetalleSemana(true) }} />
             : semana.datos && <InvitacionTope onCrear={() => setEditandoTope(true)} />}
 
           {/* ── SMS que necesitan un dato ── */}
@@ -250,8 +256,10 @@ export default function Inicio() {
         abierto={detalleSemana}
         onCerrar={() => setDetalleSemana(false)}
         datos={semana.datos}
+        dia={diaSemana}
         onCambiarTope={() => { setDetalleSemana(false); setEditandoTope(true) }}
       />
+      <TasasSheet abierto={verTasas} onCerrar={() => setVerTasas(false)} />
       <TopeSheet
         abierto={editandoTope}
         onCerrar={() => setEditandoTope(false)}
